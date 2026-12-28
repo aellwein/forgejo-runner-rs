@@ -1,7 +1,11 @@
 use std::{env, io};
 
 use anyhow::{Context, Result};
-use forgejo_runner::{client::Client, config::Config, proto::runner::DeclareRequest};
+use forgejo_runner::{client::Client, config::Config, poll::Poller, proto::runner::DeclareRequest};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    sync::watch,
+};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -36,6 +40,22 @@ async fn main() -> Result<()> {
         .unwrap_or_default();
 
     info!(name = runner.name, labels = ?runner.labels, "runner declared");
-    warn!("running jobs is not implemented yet, so no task is fetched");
+    warn!("running steps is not implemented yet, so every job fails");
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let (shutdown, shutdown_requested) = watch::channel(false);
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        info!("stopping after the current task");
+        // Fails only if the poller is gone already.
+        let _ = shutdown.send(true);
+    });
+    Poller::new(client, config.fetch_interval)
+        .run(shutdown_requested)
+        .await;
     Ok(())
 }

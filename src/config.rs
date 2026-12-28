@@ -1,6 +1,6 @@
 //! Configuration from environment variables, such as those filled from a Kubernetes secret.
 
-use std::{fmt, fs, io, path::PathBuf, str::FromStr};
+use std::{fmt, fs, io, path::PathBuf, str::FromStr, time::Duration};
 
 use reqwest::header::HeaderValue;
 use thiserror::Error;
@@ -14,6 +14,9 @@ pub const UUID: &str = "FORGEJO_RUNNER_UUID";
 pub const TOKEN: &str = "FORGEJO_RUNNER_TOKEN";
 pub const TOKEN_FILE: &str = "FORGEJO_RUNNER_TOKEN_FILE";
 pub const LABELS: &str = "FORGEJO_RUNNER_LABELS";
+pub const FETCH_INTERVAL: &str = "FORGEJO_RUNNER_FETCH_INTERVAL";
+
+const DEFAULT_FETCH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The address of a Forgejo instance: an http or https URL with a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +79,8 @@ pub struct Config {
     pub uuid: Uuid,
     pub token: Token,
     pub labels: Vec<Label>,
+    /// The pause between asking for tasks.
+    pub fetch_interval: Duration,
 }
 
 #[derive(Debug, Error)]
@@ -92,6 +97,8 @@ pub enum ConfigError {
     Uuid(#[from] uuid::Error),
     #[error("the token holds characters that cannot be sent")]
     Token,
+    #[error("{FETCH_INTERVAL} must be a number of seconds, at least 1")]
+    FetchInterval,
     #[error(transparent)]
     Label(#[from] LabelError),
 }
@@ -131,11 +138,22 @@ impl Config {
             return Err(ConfigError::Missing(LABELS));
         }
 
+        let fetch_interval = match get(FETCH_INTERVAL) {
+            Some(seconds) => seconds
+                .parse()
+                .ok()
+                .filter(|seconds| *seconds > 0)
+                .map(Duration::from_secs)
+                .ok_or(ConfigError::FetchInterval)?,
+            None => DEFAULT_FETCH_INTERVAL,
+        };
+
         Ok(Self {
             url,
             uuid,
             token,
             labels,
+            fetch_interval,
         })
     }
 }
@@ -164,6 +182,19 @@ mod tests {
         let config = load(&[]).unwrap();
         assert_eq!(config.labels.len(), 2);
         assert_eq!(config.token.header(), "not-a-real-token");
+    }
+
+    #[test]
+    fn reads_the_fetch_interval() {
+        assert_eq!(load(&[]).unwrap().fetch_interval, DEFAULT_FETCH_INTERVAL);
+        let seven = load(&[(FETCH_INTERVAL, "7")]).unwrap().fetch_interval;
+        assert_eq!(seven, Duration::from_secs(7));
+        for bad in ["0", "-1", "2s"] {
+            assert!(matches!(
+                load(&[(FETCH_INTERVAL, bad)]),
+                Err(ConfigError::FetchInterval)
+            ));
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ use reqwest::{
 };
 use serde::Deserialize;
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::{
     config::Config,
@@ -27,6 +28,20 @@ pub enum ClientError {
     Server { status: StatusCode, message: String },
     #[error("cannot decode the answer of the server")]
     Decode(#[from] prost::DecodeError),
+}
+
+impl ClientError {
+    /// Whether the same call can succeed later.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Transport(_) => true,
+            Self::Server { status, .. } => {
+                status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS
+            }
+            Self::Decode(_) => false,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -79,7 +94,8 @@ impl Client {
     /// Fails if the server cannot be reached or refuses the call.
     pub async fn ping(&self, data: &str) -> Result<ping::PingResponse, ClientError> {
         let request = ping::PingRequest { data: data.into() };
-        self.call("ping.v1.PingService/Ping", &request).await
+        self.call("ping.v1.PingService/Ping", &request, HeaderMap::new())
+            .await
     }
 
     /// Tells the server the version and the labels of this runner.
@@ -91,17 +107,74 @@ impl Client {
         &self,
         request: &runner::DeclareRequest,
     ) -> Result<runner::DeclareResponse, ClientError> {
-        self.call("runner.v1.RunnerService/Declare", request).await
+        self.call("runner.v1.RunnerService/Declare", request, HeaderMap::new())
+            .await
+    }
+
+    /// Asks for a task. The server answers a repeated `request_key` with the same task.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server cannot be reached or refuses the call.
+    pub async fn fetch_task(
+        &self,
+        request: &runner::FetchTaskRequest,
+        request_key: Uuid,
+    ) -> Result<runner::FetchTaskResponse, ClientError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-runner-request-key",
+            HeaderValue::try_from(request_key.to_string())
+                .expect("a formatted UUID is ASCII, so a valid header value"),
+        );
+        self.call("runner.v1.RunnerService/FetchTask", request, headers)
+            .await
+    }
+
+    /// Reports the state of a task.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server cannot be reached or refuses the report.
+    pub async fn update_task(
+        &self,
+        request: &runner::UpdateTaskRequest,
+    ) -> Result<runner::UpdateTaskResponse, ClientError> {
+        self.call(
+            "runner.v1.RunnerService/UpdateTask",
+            request,
+            HeaderMap::new(),
+        )
+        .await
+    }
+
+    /// Sends log lines of a task.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server cannot be reached or refuses the lines.
+    pub async fn update_log(
+        &self,
+        request: &runner::UpdateLogRequest,
+    ) -> Result<runner::UpdateLogResponse, ClientError> {
+        self.call(
+            "runner.v1.RunnerService/UpdateLog",
+            request,
+            HeaderMap::new(),
+        )
+        .await
     }
 
     async fn call<Response: Message + Default>(
         &self,
         method: &str,
         request: &impl Message,
+        headers: HeaderMap,
     ) -> Result<Response, ClientError> {
         let response = self
             .http
             .post(format!("{}/{method}", self.base))
+            .headers(headers)
             .header(CONTENT_TYPE, PROTOBUF)
             .body(request.encode_to_vec())
             .send()
