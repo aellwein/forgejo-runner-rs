@@ -9,7 +9,10 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::workflow::{RawStep, Step, WorkflowError};
+use crate::{
+    action::Image,
+    workflow::{RawStep, Step, WorkflowError},
+};
 
 /// The programs of a JavaScript action, as paths in its directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,11 +34,30 @@ pub struct Composite {
     pub outputs: BTreeMap<String, String>,
 }
 
+/// The container of a Docker action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Container {
+    pub image: Image,
+    /// Runs instead of the entrypoint of the image.
+    pub entrypoint: Option<String>,
+    /// May hold expressions, which see the inputs.
+    pub args: Vec<String>,
+    /// May hold expressions too.
+    pub env: BTreeMap<String, String>,
+    /// An entrypoint that runs before the steps of the job.
+    pub pre: Option<String>,
+    pub pre_if: Option<String>,
+    /// An entrypoint that runs after them.
+    pub post: Option<String>,
+    pub post_if: Option<String>,
+}
+
 /// What an action runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Runs {
     Node(Node),
     Composite(Composite),
+    Container(Container),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -57,6 +79,10 @@ pub enum ManifestError {
     Yaml(#[from] Box<serde_saphyr::Error>),
     #[error("actions that run with {0:?} are not supported yet")]
     Unsupported(String),
+    #[error("actions built from a Dockerfile are not supported yet")]
+    Dockerfile,
+    #[error("`action.yml` has no `runs.image` that can be used")]
+    NoImage,
     #[error("`action.yml` has no `runs.main`")]
     NoMain,
     #[error("in `action.yml`: {0}")]
@@ -89,6 +115,33 @@ struct RawRuns {
     post_if: Option<String>,
     #[serde(default)]
     steps: Vec<RawStep>,
+    image: Option<String>,
+    entrypoint: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(rename = "pre-entrypoint")]
+    pre_entrypoint: Option<String>,
+    #[serde(rename = "post-entrypoint")]
+    post_entrypoint: Option<String>,
+}
+
+fn container(runs: RawRuns) -> Result<Runs, ManifestError> {
+    let image = runs.image.ok_or(ManifestError::NoImage)?;
+    if !image.starts_with("docker://") {
+        return Err(ManifestError::Dockerfile);
+    }
+    Ok(Runs::Container(Container {
+        image: Image::parse(&image).ok_or(ManifestError::NoImage)?,
+        entrypoint: runs.entrypoint,
+        args: runs.args,
+        env: runs.env,
+        pre: runs.pre_entrypoint,
+        pre_if: runs.pre_if,
+        post: runs.post_entrypoint,
+        post_if: runs.post_if,
+    }))
 }
 
 impl Manifest {
@@ -121,6 +174,7 @@ impl Manifest {
                     .filter_map(|(name, output)| Some((name, output.value?)))
                     .collect(),
             }),
+            "docker" => container(runs)?,
             _ => return Err(ManifestError::Unsupported(runs.using)),
         };
         let inputs = raw
@@ -192,13 +246,52 @@ runs:
     }
 
     #[test]
-    fn refuses_other_actions() {
+    fn reads_a_docker_action() {
+        let manifest = Manifest::parse(
+            r"
+runs:
+  using: docker
+  image: docker://alpine:3
+  entrypoint: /run.sh
+  args: ['${{ inputs.who }}', two]
+  env: { A: b }
+  post-entrypoint: /clean.sh
+",
+        )
+        .unwrap();
+        let expected = Container {
+            image: Image::parse("docker://alpine:3").unwrap(),
+            entrypoint: Some("/run.sh".to_owned()),
+            args: vec!["${{ inputs.who }}".to_owned(), "two".to_owned()],
+            env: [("A".to_owned(), "b".to_owned())].into(),
+            pre: None,
+            pre_if: None,
+            post: Some("/clean.sh".to_owned()),
+            post_if: None,
+        };
+        assert_eq!(manifest.runs, Runs::Container(expected));
+        for (image, expected) in [
+            ("Dockerfile", "a Dockerfile"),
+            ("'docker://'", "runs.image"),
+        ] {
+            let text = format!("runs: {{ using: docker, image: {image} }}");
+            let error = Manifest::parse(&text).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
         assert!(matches!(
             Manifest::parse("runs: { using: docker }"),
+            Err(ManifestError::NoImage)
+        ));
+    }
+
+    #[test]
+    fn refuses_other_actions() {
+        assert!(matches!(
+            Manifest::parse("runs: { using: go }"),
             Err(ManifestError::Unsupported(_))
         ));
         assert!(matches!(
-            Manifest::parse("runs: { using: composite, steps: [{ uses: docker://alpine }] }"),
+            Manifest::parse("runs: { using: composite, steps: [{ uses: ../up }] }"),
             Err(ManifestError::Step(_))
         ));
         assert!(matches!(

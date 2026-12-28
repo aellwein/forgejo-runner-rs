@@ -6,8 +6,8 @@
 A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner written in Rust, rewritten
 from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
-**Status:** it runs `run` steps, JavaScript actions and composite actions on the host or in a
-container, with `if`, expressions and secrets. A job that needs anything else, such as a Docker action or
+**Status:** it runs `run` steps, JavaScript, composite and prebuilt Docker actions on the host or in a
+container, with `if`, expressions and secrets. A job that needs anything else, such as a `Dockerfile` or
 a matrix, fails and says why.
 
 ## Scope
@@ -47,10 +47,11 @@ To release, set the version in `Cargo.toml` and push a tag of the same name, suc
 | `FORGEJO_RUNNER_FETCH_INTERVAL` | Seconds between asking for tasks, 2 by default                               |
 | `FORGEJO_RUNNER_WORK_DIR`       | Directory for job workspaces, in the temporary directory by default          |
 | `FORGEJO_RUNNER_TIMEOUT`        | Longest time a job may run, in seconds, 3 hours by default                   |
-| `FORGEJO_RUNNER_DOCKER_HOST`    | Socket of the container engine, else `DOCKER_HOST` or `/var/run/docker.sock` |
+| `FORGEJO_RUNNER_DOCKER_HOST`    | Address of the container engine, else `DOCKER_HOST` or `/var/run/docker.sock` |
 | `FORGEJO_RUNNER_CACHE_DIR`      | Directory of the cache, `cache` in the work directory by default             |
 | `FORGEJO_RUNNER_CACHE_SIZE`     | Most MiB that the cache takes, 10240 by default, 0 switches it off           |
 | `FORGEJO_RUNNER_CACHE_HOST`     | Name or address under which jobs reach the runner, if it has to be said      |
+| `DOCKER_CERT_PATH`              | Directory with `ca.pem`, `cert.pem` and `key.pem` for an engine on TCP       |
 | `RUST_LOG`                      | Log filter, `info` by default                                                |
 
 A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Without a scheme it runs in a
@@ -86,7 +87,23 @@ The runner fetches over HTTP itself and needs no `git` for that.
 - Artifacts are stored by Forgejo: every step gets the URLs and the token of the job in the `ACTIONS_*`
   variables. `actions/upload-artifact` and `download-artifact` from version 4 on refuse servers other
   than GitHub; use `https://code.forgejo.org/forgejo/upload-artifact@v4` and `download-artifact@v4`.
-- Docker actions are not supported yet.
+- [Docker actions](#docker-actions) need a container engine. Those built from a `Dockerfile` are not
+  supported yet.
+
+### Docker actions
+
+`uses: docker://image` runs a step in a container of that image, and so does an action whose
+`runs.image` is `docker://image`. This needs a [container engine](#container-engine), also for jobs on
+the host.
+
+- `with.entrypoint` and `with.args` replace what the image or the action sets.
+- The container sees the directory of the job, with the workspace, at the same paths.
+- For a job in a container it shares a volume and the network with the container of the job.
+- For a job on the host the directory is bind-mounted, and the container uses the network of the machine
+  of the engine. The engine must therefore see the work directory of the runner at the same path, as it
+  does on the same machine, or in a sidecar that shares that directory.
+- The `PATH` of the job, and what steps add to it, does not reach the container.
+- Images of private registries need to be there already.
 
 ### Local actions
 
@@ -123,18 +140,35 @@ on a volume, or the cache is gone with the container. Two runners must not share
 - This protects jobs in containers from each other. Jobs on the host run as the user of the runner and can
   change the files of the cache directly.
 
+## Container engine
+
+The runner does not bring an engine. It talks to Docker or Podman through their API, which you have to
+provide: on a Unix socket (`unix:///path`, what `podman system service` serves) or over TCP
+(`tcp://host:port`). containerd has no such API and is not supported.
+
+Whoever can reach the API controls the engine, which usually means root on its machine.
+
+- **Unix socket:** only who may open the file gets in. In Kubernetes, a sidecar with its socket on an
+  `emptyDir` keeps the engine within the pod.
+- **TCP with TLS:** set `DOCKER_CERT_PATH` to a directory with `ca.pem`, `cert.pem` and `key.pem`, as for
+  the Docker CLI. Only TLS 1.3 is spoken. The runner checks the certificate of the engine against `ca.pem` and shows its own.
+  The engine has to require it: `--tlsverify` for Docker, `--tls-client-ca` for Podman.
+- **TCP without TLS** is accepted for `localhost` and loopback addresses only, with a warning, as anything
+  on the machine can use it. For other hosts the runner does not start.
+
+Do not give the runner the engine of the node.
+
 ## Jobs in containers
 
-A `docker` label runs each job in a container of its own, which is removed afterwards. It needs Docker or
-Podman on a Unix socket; for Podman that is what `podman system service` serves. containerd has no such
-API and is not supported.
+A `docker` label runs each job in a container of its own, which is removed afterwards. It needs a
+[container engine](#container-engine).
 
 - The image is pulled if the engine does not have it, which counts against the time limit of the job.
   Private registries need the image to be there already, as the runner cannot log in to them yet.
 - The image needs `/bin/sh`. Steps use `bash` if it has it.
 - Stopping a step, on cancellation or timeout, restarts the container: background processes of earlier
   steps end too, and files stay.
-- The engine socket is not mounted into the job, so jobs cannot build or run containers.
+- The engine socket is not mounted into the job, so scripts cannot build or run containers.
 - `container:` and `services:` in a workflow are not supported yet.
 
 ## Host jobs are not isolated
@@ -152,7 +186,8 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] Containers through the Docker-compatible API
 - [x] JavaScript actions
 - [x] Composite actions
-- [ ] Docker and local actions
+- [x] Local actions and prebuilt Docker actions
+- [ ] Docker actions built from a `Dockerfile`
 - [x] Artifacts
 - [x] Cache
 - [ ] Matrix, service containers and reusable workflows
@@ -167,7 +202,7 @@ cargo test
 cargo llvm-cov   # coverage, needs cargo-llvm-cov
 ```
 
-The tests of actions need `git` and `node`. Those that need a container engine run if
+The tests of actions need `git` and `node`. Those of TLS need `openssl`. Those that need a container engine run if
 `FORGEJO_RUNNER_TEST_ENGINE` names its socket.
 
 ## Contributing

@@ -2,40 +2,42 @@
 // Copyright (c) 2026, Alexander Ellwein
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A client for the Docker-compatible API of Docker and Podman, on a Unix socket. It knows
+//! A client for the Docker-compatible API of Docker and Podman, on a Unix socket or over TCP. It knows
 //! containers, images and commands in containers, and nothing about jobs.
 
+mod address;
 mod archive;
 mod http;
 mod output;
+mod spec;
+mod tls;
 
-use std::{
-    collections::BTreeMap,
-    io,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{collections::BTreeMap, io, path::Path, time::Duration};
 
 use bytes::Bytes;
-use hyper::{Method, StatusCode};
+use hyper::{Method, Response, StatusCode, body::Incoming};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::{sync::mpsc, time};
 use url::form_urlencoded;
 
+pub use self::{
+    address::{Address, AddressError},
+    spec::{Share, Spec},
+    tls::{Tls, TlsError},
+};
+
 /// The longest a call may take, except those that stream their answer.
 const TIMEOUT: Duration = Duration::from_secs(2 * 60);
 /// Larger files are not fetched from a container.
 const LARGEST_FILE: usize = 1024 * 1024;
-/// Marks the containers that runners started.
-const LABEL: &str = "forgejo-runner-rs";
 
 #[derive(Debug, Error)]
 pub enum EngineError {
-    #[error("cannot connect to the container engine at {path}")]
+    #[error("cannot connect to the container engine at {address}")]
     Connect {
-        path: PathBuf,
+        address: Address,
         #[source]
         source: io::Error,
     },
@@ -67,6 +69,8 @@ pub struct Command<'a> {
     pub arguments: &'a [String],
     pub env: &'a BTreeMap<String, String>,
     pub directory: Option<&'a str>,
+    /// `None` is the user of the container.
+    pub user: Option<&'a str>,
 }
 
 /// A command that was started.
@@ -86,7 +90,9 @@ struct Id {
 
 #[derive(Debug, Clone)]
 pub struct Engine {
-    socket: PathBuf,
+    address: Address,
+    /// Only for an address on TCP.
+    tls: Option<Tls>,
 }
 
 fn query(pairs: &[(&str, &str)]) -> String {
@@ -114,10 +120,43 @@ fn split_reference(image: &str) -> (&str, &str) {
 
 impl Engine {
     #[must_use]
-    pub fn new(socket: &Path) -> Self {
-        Self {
-            socket: socket.to_owned(),
-        }
+    pub fn new(address: Address) -> Self {
+        Self { address, tls: None }
+    }
+
+    /// Speaks TLS, if the address is on TCP.
+    #[must_use]
+    pub fn with_tls(mut self, tls: Tls) -> Self {
+        self.tls = matches!(self.address, Address::Tcp(_)).then_some(tls);
+        self
+    }
+
+    #[must_use]
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
+    /// Whether what is said to the engine, and who says it, is not protected.
+    #[must_use]
+    pub fn is_exposed(&self) -> bool {
+        matches!(self.address, Address::Tcp(_)) && self.tls.is_none()
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<(&str, Bytes)>,
+    ) -> Result<Response<Incoming>, EngineError> {
+        // Boxed, as a TLS stream is large, and this is deep within the futures of a job.
+        Box::pin(http::send(
+            &self.address,
+            self.tls.as_ref(),
+            method,
+            path,
+            body,
+        ))
+        .await
     }
 
     /// Sends a request with a JSON body, if any, and returns the body of a successful answer.
@@ -129,7 +168,7 @@ impl Engine {
     ) -> Result<Bytes, EngineError> {
         let body = body.map(|body| ("application/json", Bytes::from(body.to_string())));
         time::timeout(TIMEOUT, async {
-            let answer = http::send(&self.socket, method, path, body).await?;
+            let answer = self.send(method, path, body).await?;
             http::collect(answer, LARGEST_FILE).await
         })
         .await
@@ -192,7 +231,7 @@ impl Engine {
             pairs.push(("platform", platform));
         }
         let path = format!("/images/create?{}", query(&pairs));
-        let answer = http::send(&self.socket, Method::POST, &path, None).await?;
+        let answer = self.send(Method::POST, &path, None).await?;
         // The progress comes as lines of JSON, and errors are among them.
         output::each_line(answer, |line| {
             let line: Value = serde_json::from_str(line)?;
@@ -204,7 +243,7 @@ impl Engine {
         .await
     }
 
-    /// Creates a container that does nothing until commands are run in it.
+    /// Creates the container `name`.
     ///
     /// # Errors
     ///
@@ -212,24 +251,57 @@ impl Engine {
     pub async fn create(
         &self,
         name: &str,
-        image: &str,
+        spec: &Spec<'_>,
         platform: Option<&str>,
     ) -> Result<String, EngineError> {
         let mut pairs = vec![("name", name)];
         if let Some(platform) = platform {
             pairs.push(("platform", platform));
         }
-        // Ends at once when the container is stopped.
-        let wait = "trap 'exit 0' TERM; while :; do sleep 86400 & wait $!; done";
-        let body = json!({
-            "Image": image,
-            "Entrypoint": ["/bin/sh", "-c", wait],
-            "Cmd": [],
-            "Labels": { LABEL: "job" },
-        });
         let path = format!("/containers/create?{}", query(&pairs));
-        let body = self.call(Method::POST, &path, Some(&body)).await?;
+        let body = self.call(Method::POST, &path, Some(&spec.body())).await?;
         Ok(serde_json::from_slice::<Id>(&body)?.id)
+    }
+
+    /// The output of a container from its start on, which closes when it ends.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the engine cannot give it.
+    pub async fn logs(&self, container: &str) -> Result<mpsc::Receiver<String>, EngineError> {
+        let path = format!("/containers/{container}/logs?follow=true&stdout=true&stderr=true");
+        let answer = time::timeout(TIMEOUT, self.send(Method::GET, &path, None))
+            .await
+            .map_err(|_| EngineError::Timeout)??;
+        Ok(output::lines_of(answer))
+    }
+
+    /// The exit code of a container, once it has ended, however long that takes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the engine no longer knows the container.
+    pub async fn wait(&self, container: &str) -> Result<i64, EngineError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Ended {
+            status_code: i64,
+        }
+        let path = format!("/containers/{container}/wait");
+        let answer = self.send(Method::POST, &path, None).await?;
+        let body = http::collect(answer, LARGEST_FILE).await?;
+        Ok(serde_json::from_slice::<Ended>(&body)?.status_code)
+    }
+
+    /// Ends a container at once. Its output can still be read.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it goes on.
+    pub async fn kill(&self, container: &str) -> Result<(), EngineError> {
+        let path = format!("/containers/{container}/kill");
+        self.call(Method::POST, &path, None).await?;
+        Ok(())
     }
 
     /// # Errors
@@ -288,6 +360,9 @@ impl Engine {
         if let Some(directory) = command.directory {
             body["WorkingDir"] = directory.into();
         }
+        if let Some(user) = command.user {
+            body["User"] = user.into();
+        }
         let path = format!("/containers/{container}/exec");
         let body = self.call(Method::POST, &path, Some(&body)).await?;
         let id = serde_json::from_slice::<Id>(&body)?.id;
@@ -296,8 +371,7 @@ impl Engine {
         let start = Bytes::from(start.to_string());
         let answer = time::timeout(
             TIMEOUT,
-            http::send(
-                &self.socket,
+            self.send(
                 Method::POST,
                 &format!("/exec/{id}/start"),
                 Some(("application/json", start)),
@@ -367,7 +441,7 @@ impl Engine {
         );
         let body = ("application/x-tar", archive);
         time::timeout(TIMEOUT, async {
-            let answer = http::send(&self.socket, Method::PUT, &path, Some(body)).await?;
+            let answer = self.send(Method::PUT, &path, Some(body)).await?;
             http::collect(answer, LARGEST_FILE).await
         })
         .await

@@ -8,15 +8,14 @@
 mod common;
 
 use std::{
-    env,
-    path::Path,
-    process,
+    collections::BTreeMap,
+    env, process,
     time::{Duration, Instant},
 };
 
 use common::{Report, run_task};
 use forgejo_runner::{
-    engine::Engine,
+    engine::{Address, Engine, Share, Spec},
     proto::runner::{Result as TaskResult, Task},
 };
 use prost_types::{Struct, Value, value::Kind};
@@ -31,12 +30,20 @@ static WARM_UP: OnceCell<()> = OnceCell::const_new();
 /// On a new machine, pulling the image and creating the first containers from it can take many
 /// seconds, which would count against the time of the jobs. So one container is made before.
 async fn warm_up(socket: &str) {
-    let engine = Engine::new(Path::new(socket));
+    let engine = Engine::new(socket.parse::<Address>().unwrap());
     if engine.image(IMAGE).await.unwrap().is_none() {
         engine.pull(IMAGE, None).await.unwrap();
     }
     let name = format!("warm-up-{}", process::id());
-    engine.create(&name, IMAGE, None).await.unwrap();
+    let spec = Spec {
+        image: IMAGE,
+        entrypoint: None,
+        arguments: &[],
+        env: &BTreeMap::new(),
+        directory: None,
+        share: Share::Volume("/shared"),
+    };
+    engine.create(&name, &spec, None).await.unwrap();
     engine.remove(&name).await.unwrap();
 }
 

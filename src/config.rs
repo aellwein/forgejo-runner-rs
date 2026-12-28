@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     cache,
+    engine::{Address, AddressError, Engine, Tls, TlsError},
     label::{Label, LabelError},
 };
 
@@ -30,6 +31,8 @@ pub const CACHE_SIZE: &str = "FORGEJO_RUNNER_CACHE_SIZE";
 pub const CACHE_HOST: &str = "FORGEJO_RUNNER_CACHE_HOST";
 /// What other tools use, so it counts if `ENGINE` is not set.
 pub const DOCKER_HOST: &str = "DOCKER_HOST";
+/// The directory of the certificates for an engine on TCP, as other tools know it.
+pub const DOCKER_CERT_PATH: &str = "DOCKER_CERT_PATH";
 
 const DEFAULT_FETCH_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_ENGINE: &str = "unix:///var/run/docker.sock";
@@ -104,8 +107,8 @@ pub struct Config {
     pub work_dir: PathBuf,
     /// The longest a job may run.
     pub timeout: Duration,
-    /// The socket of the container engine.
-    pub engine: PathBuf,
+    /// The container engine.
+    pub engine: Engine,
     /// The cache of `actions/cache`. `None` if it is switched off.
     pub cache: Option<cache::Options>,
 }
@@ -128,8 +131,15 @@ pub enum ConfigError {
     Seconds(&'static str),
     #[error("{WORK_DIR} must be an absolute path")]
     WorkDir,
-    #[error("{ENGINE} or {DOCKER_HOST} must be the path of a socket, as `unix:///path`")]
-    Engine,
+    #[error("{ENGINE} or {DOCKER_HOST} is {0}")]
+    Engine(#[from] AddressError),
+    #[error("{DOCKER_CERT_PATH} cannot be used")]
+    Certificates(#[from] TlsError),
+    #[error(
+        "the engine at {0} is reached over a network without TLS, so that anyone there could \
+         control it; set {DOCKER_CERT_PATH}"
+    )]
+    Exposed(Address),
     #[error("{CACHE_SIZE} must be a number of MiB, or 0 for no cache")]
     CacheSize,
     #[error("{CACHE_DIR} must be an absolute path")]
@@ -192,10 +202,15 @@ impl Config {
         let engine = get(ENGINE)
             .or_else(|| get(DOCKER_HOST))
             .unwrap_or_else(|| DEFAULT_ENGINE.to_owned());
-        let engine = PathBuf::from(engine.strip_prefix("unix://").unwrap_or(&engine));
-        if !engine.is_absolute() {
-            return Err(ConfigError::Engine);
-        }
+        let address: Address = engine.parse()?;
+        let certificates = get(DOCKER_CERT_PATH).map(PathBuf::from);
+        let engine = match (&address, certificates) {
+            (Address::Tcp(_), Some(directory)) => {
+                Engine::new(address).with_tls(Tls::load(&directory)?)
+            }
+            _ if address.is_remote() => return Err(ConfigError::Exposed(address)),
+            _ => Engine::new(address),
+        };
         let size = match get(CACHE_SIZE) {
             Some(size) => size.parse().map_err(|_| ConfigError::CacheSize)?,
             None => DEFAULT_CACHE_SIZE,
@@ -326,17 +341,18 @@ mod tests {
 
     #[test]
     fn finds_the_socket_of_the_engine() {
-        let engine = |values: &[(&str, &str)]| load(values).map(|config| config.engine);
-        let path = |path: &str| PathBuf::from(path);
-        assert_eq!(engine(&[]).unwrap(), path("/var/run/docker.sock"));
-        assert_eq!(engine(&[(DOCKER_HOST, "unix:///a")]).unwrap(), path("/a"));
+        let engine = |values: &[(&str, &str)]| {
+            load(values).map(|config| config.engine.address().to_string())
+        };
+        assert_eq!(engine(&[]).unwrap(), DEFAULT_ENGINE);
+        assert_eq!(engine(&[(DOCKER_HOST, "unix:///a")]).unwrap(), "unix:///a");
         assert_eq!(
-            engine(&[(DOCKER_HOST, "unix:///a"), (ENGINE, "/b")]).unwrap(),
-            path("/b")
+            engine(&[(DOCKER_HOST, "unix:///a"), (ENGINE, "tcp://127.0.0.1:1")]).unwrap(),
+            "tcp://127.0.0.1:1"
         );
         assert!(matches!(
-            engine(&[(ENGINE, "tcp://localhost:2375")]),
-            Err(ConfigError::Engine)
+            engine(&[(ENGINE, "ssh://localhost")]),
+            Err(ConfigError::Engine(_))
         ));
     }
 

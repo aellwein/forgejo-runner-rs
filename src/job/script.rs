@@ -5,15 +5,14 @@
 //! Runs one program of a step: streams its output to the log, and stops it when its time is up or the job
 //! is cancelled.
 
-use std::{io, path::PathBuf, time::Duration};
+use std::{io, time::Duration};
 
 use tokio::time::{self, Instant, MissedTickBehavior};
 use tracing::warn;
 
 use crate::{
     commands::{Commands, Line},
-    job::environment::{Control, Environment, Running},
-    process::Program,
+    job::environment::{Control, Running},
     report::Reporter,
     workflow::Env,
 };
@@ -23,10 +22,7 @@ use crate::{
 const QUIET: Duration = Duration::from_millis(500);
 const DRAIN: Duration = Duration::from_secs(5);
 
-pub(super) struct Script<'a> {
-    pub(super) program: Program<'a>,
-    pub(super) directory: PathBuf,
-    pub(super) env: Env,
+pub(super) struct Script {
     pub(super) deadline: Instant,
     /// Whether a cancellation of the job stops it.
     pub(super) cancellable: bool,
@@ -42,10 +38,10 @@ pub(super) enum End {
     TimedOut,
 }
 
-/// Runs `script`. What it leaves running is kept by `finished`, and what it saves by `saved`.
+/// Follows `running` as `script` says. What it leaves running is kept by `finished`, and what it saves by `saved`.
 pub(super) async fn run(
-    script: Script<'_>,
-    environment: &Environment,
+    script: Script,
+    running: Running,
     finished: &mut Vec<Control>,
     saved: &mut Env,
     reporter: &mut Reporter<'_>,
@@ -53,9 +49,7 @@ pub(super) async fn run(
     let Running {
         mut output,
         mut control,
-    } = environment
-        .start(script.program, &script.directory, &script.env)
-        .await?;
+    } = running;
 
     let mut commands = Commands::default();
     let mut ticks = time::interval(script.report_interval);

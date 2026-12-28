@@ -4,41 +4,71 @@
 
 //! One request on a connection of its own, so that an answer can stream for as long as it likes.
 
-use std::path::Path;
+use std::io;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::{Method, Request, Response, body::Incoming, client::conn::http1, header};
+use hyper::{
+    Method, Request, Response,
+    body::Incoming,
+    client::conn::http1::{self, SendRequest},
+    header,
+};
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
-use tokio::net::UnixStream;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::{TcpStream, UnixStream},
+};
 
-use super::EngineError;
+use super::{Address, EngineError, Tls};
 
 /// The oldest version of the API that has what is used here.
 const VERSION: &str = "/v1.41";
 
+async fn handshake(
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+) -> Result<SendRequest<Full<Bytes>>, EngineError> {
+    let (sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
+    // Ends with the answer. Its errors show in the answer too.
+    tokio::spawn(connection);
+    Ok(sender)
+}
+
 /// Sends a request and returns the answer, if it is a success.
 pub(super) async fn send(
-    socket: &Path,
+    address: &Address,
+    tls: Option<&Tls>,
     method: Method,
     path: &str,
     body: Option<(&str, Bytes)>,
 ) -> Result<Response<Incoming>, EngineError> {
-    let stream = UnixStream::connect(socket)
-        .await
-        .map_err(|source| EngineError::Connect {
-            path: socket.to_owned(),
-            source,
-        })?;
-    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
-    // Ends with the answer. Its errors show in the answer too.
-    tokio::spawn(connection);
+    let unreachable = |source: io::Error| EngineError::Connect {
+        address: address.clone(),
+        source,
+    };
+    let (mut sender, host) = match address {
+        Address::Unix(path) => {
+            let stream = UnixStream::connect(path).await.map_err(unreachable)?;
+            (handshake(stream).await?, "localhost")
+        }
+        Address::Tcp(host) => {
+            let stream = TcpStream::connect(host).await.map_err(unreachable)?;
+            let sender = match tls {
+                Some(tls) => {
+                    let stream = tls.connect(host, stream).await.map_err(unreachable)?;
+                    handshake(stream).await?
+                }
+                None => handshake(stream).await?,
+            };
+            (sender, host.as_str())
+        }
+    };
 
     let mut request = Request::builder()
         .method(method)
         .uri(format!("{VERSION}{path}"))
-        .header(header::HOST, "localhost");
+        .header(header::HOST, host);
     let body = match body {
         Some((content_type, body)) => {
             request = request.header(header::CONTENT_TYPE, content_type);
@@ -48,7 +78,7 @@ pub(super) async fn send(
     };
     let request = request
         .body(Full::new(body))
-        .map_err(|error| EngineError::Archive(std::io::Error::other(error)))?;
+        .map_err(|error| EngineError::Archive(io::Error::other(error)))?;
     let answer = sender.send_request(request).await?;
 
     let status = answer.status();
