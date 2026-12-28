@@ -4,9 +4,14 @@
 
 //! Runs one job against a server that records what is reported.
 
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use forgejo_runner::{
+    cache::Cache,
     client::Client,
     config::{self, Config},
     job::Settings,
@@ -104,13 +109,19 @@ pub async fn run_task(
             config::URL => server.uri(),
             config::UUID => "c9e50be9-a7c3-4aee-ba35-624c4ff8c519".to_owned(),
             config::TOKEN => "not-a-real-token".to_owned(),
+            // Tests that run at the same time must not share the cache.
+            config::CACHE_DIR => work_dir.join("cache").display().to_string(),
             config::LABELS => format!("test:host,boxed:docker://{boxed}"),
             config::ENGINE => socket.to_owned(),
             _ => return None,
         })
     })
     .unwrap();
+    // Without an engine nothing runs in a container, so nothing needs the network.
+    let containers = Path::new(socket).exists();
+    let cache = Cache::optional(config.cache.as_ref(), containers).await;
     let settings = Settings {
+        cache,
         server: config.url.clone(),
         labels: config.labels.clone(),
         work_dir: work_dir.clone(),
