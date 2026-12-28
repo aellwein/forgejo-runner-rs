@@ -26,7 +26,7 @@ scope.
 - **Pin versions.** Dependencies as `=major.minor.patch`, GitHub Actions by full commit SHA with the
   version as a comment, container images by digest.
 - **Keep it small.** The runner is meant to be a small binary. Say why a new dependency is worth it,
-  and prefer one that needs no C compiler.
+  and prefer one written in Rust: no C sources and no C compiler, where a Rust alternative exists.
 - **Keep the documentation true.** Update the README when configuration or behavior changes.
 - **Credit ported code.** Code ported from Forgejo Runner keeps its license notice.
 

@@ -15,8 +15,11 @@ pub const TOKEN: &str = "FORGEJO_RUNNER_TOKEN";
 pub const TOKEN_FILE: &str = "FORGEJO_RUNNER_TOKEN_FILE";
 pub const LABELS: &str = "FORGEJO_RUNNER_LABELS";
 pub const FETCH_INTERVAL: &str = "FORGEJO_RUNNER_FETCH_INTERVAL";
+pub const WORK_DIR: &str = "FORGEJO_RUNNER_WORK_DIR";
+pub const TIMEOUT: &str = "FORGEJO_RUNNER_TIMEOUT";
 
 const DEFAULT_FETCH_INTERVAL: Duration = Duration::from_secs(2);
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// The address of a Forgejo instance: an http or https URL with a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +84,10 @@ pub struct Config {
     pub labels: Vec<Label>,
     /// The pause between asking for tasks.
     pub fetch_interval: Duration,
+    /// Holds the workspaces of running jobs.
+    pub work_dir: PathBuf,
+    /// The longest a job may run.
+    pub timeout: Duration,
 }
 
 #[derive(Debug, Error)]
@@ -97,8 +104,10 @@ pub enum ConfigError {
     Uuid(#[from] uuid::Error),
     #[error("the token holds characters that cannot be sent")]
     Token,
-    #[error("{FETCH_INTERVAL} must be a number of seconds, at least 1")]
-    FetchInterval,
+    #[error("{0} must be a number of seconds, at least 1")]
+    Seconds(&'static str),
+    #[error("{WORK_DIR} must be an absolute path")]
+    WorkDir,
     #[error(transparent)]
     Label(#[from] LabelError),
 }
@@ -138,15 +147,24 @@ impl Config {
             return Err(ConfigError::Missing(LABELS));
         }
 
-        let fetch_interval = match get(FETCH_INTERVAL) {
+        let seconds = |name: &'static str, default| match get(name) {
             Some(seconds) => seconds
                 .parse()
                 .ok()
                 .filter(|seconds| *seconds > 0)
                 .map(Duration::from_secs)
-                .ok_or(ConfigError::FetchInterval)?,
-            None => DEFAULT_FETCH_INTERVAL,
+                .ok_or(ConfigError::Seconds(name)),
+            None => Ok(default),
         };
+        let fetch_interval = seconds(FETCH_INTERVAL, DEFAULT_FETCH_INTERVAL)?;
+        let timeout = seconds(TIMEOUT, DEFAULT_TIMEOUT)?;
+        let work_dir = get(WORK_DIR).map_or_else(
+            || std::env::temp_dir().join("forgejo-runner"),
+            PathBuf::from,
+        );
+        if !work_dir.is_absolute() {
+            return Err(ConfigError::WorkDir);
+        }
 
         Ok(Self {
             url,
@@ -154,6 +172,8 @@ impl Config {
             token,
             labels,
             fetch_interval,
+            work_dir,
+            timeout,
         })
     }
 }
@@ -192,7 +212,7 @@ mod tests {
         for bad in ["0", "-1", "2s"] {
             assert!(matches!(
                 load(&[(FETCH_INTERVAL, bad)]),
-                Err(ConfigError::FetchInterval)
+                Err(ConfigError::Seconds(FETCH_INTERVAL))
             ));
         }
     }
@@ -218,6 +238,18 @@ mod tests {
         assert!(load(&[]).unwrap().url.is_encrypted());
         let plain = load(&[(URL, "http://localhost:3000")]).unwrap();
         assert!(!plain.url.is_encrypted());
+    }
+
+    #[test]
+    fn reads_where_and_how_long_jobs_run() {
+        let config = load(&[(WORK_DIR, "/work"), (TIMEOUT, "60")]).unwrap();
+        assert_eq!(config.work_dir, PathBuf::from("/work"));
+        assert_eq!(config.timeout, Duration::from_secs(60));
+        assert_eq!(load(&[]).unwrap().timeout, DEFAULT_TIMEOUT);
+        assert!(matches!(
+            load(&[(WORK_DIR, "work")]),
+            Err(ConfigError::WorkDir)
+        ));
     }
 
     #[test]
