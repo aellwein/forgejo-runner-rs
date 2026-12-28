@@ -198,6 +198,29 @@ mod tests {
     }
 
     #[test]
+    fn rejects_missing_and_unreadable_values() {
+        assert!(matches!(
+            load(&[(TOKEN, "")]),
+            Err(ConfigError::Missing(TOKEN))
+        ));
+        assert!(matches!(
+            load(&[(TOKEN, ""), (TOKEN_FILE, "/nonexistent/token")]),
+            Err(ConfigError::TokenFile { .. })
+        ));
+        assert!(matches!(
+            load(&[(LABELS, "a:lxc")]),
+            Err(ConfigError::Label(_))
+        ));
+    }
+
+    #[test]
+    fn tells_whether_the_url_is_encrypted() {
+        assert!(load(&[]).unwrap().url.is_encrypted());
+        let plain = load(&[(URL, "http://localhost:3000")]).unwrap();
+        assert!(!plain.url.is_encrypted());
+    }
+
+    #[test]
     fn does_not_show_the_token() {
         assert!(!format!("{:?}", load(&[]).unwrap()).contains("not-a-real-token"));
     }

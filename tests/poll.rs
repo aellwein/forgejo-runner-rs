@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use prost_types::{Struct, Value, value::Kind};
+
 use forgejo_runner::{
     client::Client,
     config::{self, Config},
@@ -10,6 +12,7 @@ use forgejo_runner::{
     },
 };
 use prost::Message;
+use tokio::sync::watch;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
 
 const FETCH: &str = "/api/actions/runner.v1.RunnerService/FetchTask";
@@ -129,4 +132,132 @@ async fn repeats_the_request_key_until_a_fetch_succeeds() {
         .collect();
     assert_eq!(keys[0], keys[1]);
     assert_ne!(keys[1], keys[2]);
+}
+
+/// Accepts every line and every state.
+async fn accept_reports(server: &MockServer) {
+    Mock::given(path(LOG))
+        .respond_with(|request: &Request| {
+            let sent = UpdateLogRequest::decode(request.body.as_slice()).unwrap();
+            protobuf(&UpdateLogResponse {
+                ack_index: sent.index + i64::try_from(sent.rows.len()).unwrap(),
+            })
+        })
+        .mount(server)
+        .await;
+    Mock::given(path(UPDATE))
+        .respond_with(protobuf(&UpdateTaskResponse::default()))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn names_the_job_and_the_repository() {
+    let server = MockServer::start().await;
+    let text = |value: &str| Value {
+        kind: Some(Kind::StringValue(value.to_owned())),
+    };
+    let context = Struct {
+        fields: [
+            ("job".to_owned(), text("hello")),
+            ("repository".to_owned(), text("owner/repo")),
+        ]
+        .into(),
+    };
+    let answer = FetchTaskResponse {
+        task: Some(Task {
+            id: 7,
+            context: Some(context),
+            ..Task::default()
+        }),
+        ..FetchTaskResponse::default()
+    };
+    Mock::given(path(FETCH))
+        .respond_with(protobuf(&answer))
+        .mount(&server)
+        .await;
+    accept_reports(&server).await;
+
+    assert!(poller(&server).poll_once().await.unwrap());
+
+    let logs: Vec<UpdateLogRequest> = received(&server, LOG).await;
+    let first = &logs[0].rows[0].content;
+    assert!(
+        first.ends_with(r#"received job "hello" of owner/repo"#),
+        "{first}"
+    );
+}
+
+#[tokio::test]
+async fn gives_up_on_a_server_that_takes_no_lines() {
+    let server = MockServer::start().await;
+    offer_one_task(&server).await;
+    Mock::given(path(LOG))
+        .respond_with(protobuf(&UpdateLogResponse { ack_index: 0 }))
+        .expect(10)
+        .mount(&server)
+        .await;
+
+    assert!(poller(&server).poll_once().await.unwrap());
+    let updates: Vec<UpdateTaskRequest> = received(&server, UPDATE).await;
+    assert!(updates.is_empty(), "the result must not overtake the log");
+}
+
+#[tokio::test]
+async fn does_not_retry_an_impossible_acknowledgement() {
+    let server = MockServer::start().await;
+    offer_one_task(&server).await;
+    Mock::given(path(LOG))
+        .respond_with(protobuf(&UpdateLogResponse { ack_index: 99 }))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    assert!(poller(&server).poll_once().await.unwrap());
+}
+
+#[tokio::test]
+async fn polls_until_told_to_stop() {
+    let server = MockServer::start().await;
+    // A failed fetch, then one task, then nothing.
+    Mock::given(path(FETCH))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(path(FETCH))
+        .respond_with(protobuf(&FetchTaskResponse {
+            task: Some(Task {
+                id: 7,
+                ..Task::default()
+            }),
+            ..FetchTaskResponse::default()
+        }))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(path(FETCH))
+        .respond_with(protobuf(&FetchTaskResponse::default()))
+        .mount(&server)
+        .await;
+    accept_reports(&server).await;
+
+    let (shutdown, requested) = watch::channel(false);
+    let running = tokio::spawn(poller(&server).run(requested));
+    let idle_again = async {
+        while received::<UpdateTaskRequest>(&server, UPDATE)
+            .await
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), idle_again)
+        .await
+        .unwrap();
+    shutdown.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .unwrap()
+        .unwrap();
 }
