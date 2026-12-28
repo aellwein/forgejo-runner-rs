@@ -601,3 +601,34 @@ async fn says_that_a_condition_of_a_job_is_wrong() {
             .any(|line| line.starts_with("Cannot run this job"))
     );
 }
+
+#[tokio::test]
+async fn gives_steps_the_token_of_the_instance_and_masks_it() {
+    let token = Value {
+        kind: Some(Kind::StringValue("made-up-runtime-token".to_owned())),
+    };
+    let task = Task {
+        context: Some(Struct {
+            fields: [("forgejo_runtime_token".to_owned(), token)].into(),
+        }),
+        ..Task::default()
+    };
+    let job = r#"    runs-on: test
+    steps:
+      - run: |
+          echo "$ACTIONS_RUNTIME_TOKEN"
+          echo "${ACTIONS_RUNTIME_URL#"$ACTIONS_RESULTS_URL"}"
+"#;
+
+    let report = run_task(
+        "services",
+        job,
+        Duration::from_secs(30),
+        TaskResult::Unspecified,
+        task,
+        NO_ENGINE,
+    )
+    .await;
+
+    assert_eq!(report.log_of(0), ["***", "/api/actions_pipeline/"]);
+}

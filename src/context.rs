@@ -10,6 +10,7 @@ use prost_types::value::Kind;
 use serde_json::{Map, Value, json};
 
 use crate::{
+    config::ServerUrl,
     proto::runner::{Result as TaskResult, Task},
     workflow::Env,
 };
@@ -132,6 +133,7 @@ pub fn default_env(github: &Map<String, Value>) -> Env {
         "ref_type",
         "repository",
         "repository_owner",
+        "retention_days",
         "run_attempt",
         "run_id",
         "run_number",
@@ -141,6 +143,50 @@ pub fn default_env(github: &Map<String, Value>) -> Env {
     ] {
         if let Some(Value::String(value)) = github.get(name) {
             env.insert(format!("GITHUB_{}", name.to_uppercase()), value.clone());
+        }
+    }
+    env
+}
+
+/// What actions need to reach the services of the instance at `server`, such as the storage of
+/// artifacts. The tokens are those of the job.
+#[must_use]
+pub fn service_env(github: &Map<String, Value>, server: &ServerUrl) -> Env {
+    // Forgejo still names some of these as Gitea did.
+    let text = |name: &str| {
+        ["forgejo", "gitea"]
+            .into_iter()
+            .find_map(|prefix| github.get(&format!("{prefix}_{name}"))?.as_str())
+            .filter(|value| !value.is_empty())
+    };
+    let server = server.join("");
+    let server = server.trim_end_matches('/');
+    let mut env = Env::new();
+    for (name, value) in [
+        ("ACTIONS_RESULTS_URL", Some(server.to_owned())),
+        (
+            "ACTIONS_RUNTIME_URL",
+            Some(format!("{server}/api/actions_pipeline/")),
+        ),
+        (
+            "ACTIONS_RUNTIME_TOKEN",
+            text("runtime_token").map(str::to_owned),
+        ),
+        (
+            "ACTIONS_ID_TOKEN_REQUEST_URL",
+            text("actions_id_token_request_url").map(str::to_owned),
+        ),
+        (
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+            text("actions_id_token_request_token").map(str::to_owned),
+        ),
+        (
+            "FORGEJO_ACTIONS_RUNNER_VERSION",
+            Some(env!("CARGO_PKG_VERSION").to_owned()),
+        ),
+    ] {
+        if let Some(value) = value {
+            env.insert(name.to_owned(), value);
         }
     }
     env
@@ -166,6 +212,36 @@ mod tests {
                 .map(|(name, kind)| (name.to_owned(), value(kind)))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn names_the_services_of_the_instance() {
+        let github = json!({
+            "forgejo_runtime_token": "new",
+            "gitea_runtime_token": "old",
+            "gitea_actions_id_token_request_token": "old-id",
+            "forgejo_actions_id_token_request_url": "",
+        });
+        let server = "https://forgejo.example.org/git/".parse().unwrap();
+
+        let env = service_env(github.as_object().unwrap(), &server);
+
+        let expected = [
+            ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "old-id"),
+            ("ACTIONS_RESULTS_URL", "https://forgejo.example.org/git"),
+            ("ACTIONS_RUNTIME_TOKEN", "new"),
+            (
+                "ACTIONS_RUNTIME_URL",
+                "https://forgejo.example.org/git/api/actions_pipeline/",
+            ),
+            ("FORGEJO_ACTIONS_RUNNER_VERSION", env!("CARGO_PKG_VERSION")),
+        ];
+        assert_eq!(
+            env,
+            expected
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .into()
+        );
     }
 
     #[test]

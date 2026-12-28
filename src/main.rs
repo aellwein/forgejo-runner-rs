@@ -83,6 +83,7 @@ async fn serve() -> Result<()> {
         warn!(error = %error, "the container engine is not there");
     }
     let settings = Settings {
+        server: config.url.clone(),
         labels: config.labels,
         work_dir: config.work_dir,
         timeout: config.timeout,

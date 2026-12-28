@@ -80,6 +80,9 @@ The runner fetches over HTTP itself and needs no `git` for that.
   sent in clear text.
 - `pre`, `main` and `post` run with `pre-if` and `post-if`.
 - Actions are fetched anew for every job.
+- Artifacts are stored by Forgejo: every step gets the URLs and the token of the job in the `ACTIONS_*`
+  variables. `actions/upload-artifact` and `download-artifact` from version 4 on refuse servers other
+  than GitHub; use `https://code.forgejo.org/forgejo/upload-artifact@v4` and `download-artifact@v4`.
 - Docker actions and local actions (`uses: ./path`) are not supported yet.
 
 ### Composite actions
@@ -123,7 +126,8 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] JavaScript actions
 - [x] Composite actions
 - [ ] Docker and local actions
-- [ ] Cache and artifact support
+- [x] Artifacts
+- [ ] Cache
 - [ ] Matrix, service containers and reusable workflows
 - [ ] The rest of the workflow syntax
 
