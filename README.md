@@ -7,8 +7,8 @@ A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner writte
 from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
 **Status:** it runs `run` steps and JavaScript, composite and Docker actions on the host or in a
-container, with `if`, expressions and secrets. A job that needs anything else, such as a matrix, fails
-and says why.
+container, with `if`, matrices, expressions and secrets. A job that needs anything else, such as a service
+container, fails and says why.
 
 ## Scope
 
@@ -192,7 +192,8 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] Docker actions built from a `Dockerfile`
 - [x] Artifacts
 - [x] Cache
-- [ ] Matrix, service containers and reusable workflows
+- [x] Matrix
+- [ ] Service containers and reusable workflows
 - [ ] The rest of the workflow syntax
 
 ## Development

@@ -388,7 +388,7 @@ async fn says_why_it_cannot_use_an_action() {
 #[tokio::test]
 async fn reports_what_goes_wrong_after_the_steps() {
     let forge = Forge::start("after", false, Duration::ZERO).await;
-    let wrong = action("main: main.js, post: main.js, post-if: matrix.os");
+    let wrong = action("main: main.js, post: main.js, post-if: jobs.os");
     let failing = action("main: main.js, post: fail.js");
     for (name, manifest) in [("tools/wrong", &wrong), ("tools/failing", &failing)] {
         forge.repository(
@@ -764,11 +764,11 @@ async fn says_what_is_wrong_in_a_composite_action() {
             "action.yml",
             r#"
 outputs:
-  o: { value: '${{ matrix.os }}' }
+  o: { value: '${{ jobs.os }}' }
 runs:
   using: composite
   steps:
-    - run: echo "${{ matrix.os }}"
+    - run: echo "${{ jobs.os }}"
 "#,
         )],
     );
