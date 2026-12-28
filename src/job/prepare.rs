@@ -1,3 +1,7 @@
+// forgejo-runner-rs, a Forgejo Actions runner written in Rust
+// Copyright (c) 2026, Alexander Ellwein
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Reads the job of a task, and decides whether and where it runs.
 
 use std::{fmt::Display, str};

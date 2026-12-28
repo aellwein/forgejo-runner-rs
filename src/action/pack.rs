@@ -1,3 +1,7 @@
+// forgejo-runner-rs, a Forgejo Actions runner written in Rust
+// Copyright (c) 2026, Alexander Ellwein
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Turns the tree of a commit into what is needed to run the action in it: the text of its
 //! `action.yml` and a tar archive of its files, which the host and containers can unpack alike.
 

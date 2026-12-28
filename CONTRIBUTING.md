@@ -30,6 +30,7 @@ scope.
 - **Keep it small.** The runner is meant to be a small binary. Say why a new dependency is worth it,
   and prefer one written in Rust: no C sources and no C compiler, where a Rust alternative exists.
 - **Keep the documentation true.** Update the README when configuration or behavior changes.
+- **File header.** A new Rust file starts with the same three-line header as the others.
 - **Credit ported code.** Code ported from Forgejo Runner keeps its license notice.
 
 ## Commits and pull requests
