@@ -6,7 +6,7 @@
 A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner written in Rust, rewritten
 from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
-**Status:** it declares itself to Forgejo and exits. It does not run jobs yet.
+**Status:** it fetches jobs and reports them, but cannot run their steps yet, so every job fails.
 
 ## Scope
 
@@ -20,14 +20,15 @@ from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
 ## Configuration
 
-| Variable                    | Meaning                                                        |
-|-----------------------------|----------------------------------------------------------------|
-| `FORGEJO_INSTANCE_URL`      | URL of the Forgejo instance                                    |
-| `FORGEJO_RUNNER_UUID`       | UUID of the runner                                             |
-| `FORGEJO_RUNNER_TOKEN`      | Token of the runner                                            |
-| `FORGEJO_RUNNER_TOKEN_FILE` | File holding the token, instead of `FORGEJO_RUNNER_TOKEN`      |
-| `FORGEJO_RUNNER_LABELS`     | Comma-separated, such as `self-hosted:host,docker`             |
-| `RUST_LOG`                  | Log filter, `info` by default                                  |
+| Variable                        | Meaning                                                   |
+|---------------------------------|-----------------------------------------------------------|
+| `FORGEJO_INSTANCE_URL`          | URL of the Forgejo instance                               |
+| `FORGEJO_RUNNER_UUID`           | UUID of the runner                                        |
+| `FORGEJO_RUNNER_TOKEN`          | Token of the runner                                       |
+| `FORGEJO_RUNNER_TOKEN_FILE`     | File holding the token, instead of `FORGEJO_RUNNER_TOKEN` |
+| `FORGEJO_RUNNER_LABELS`         | Comma-separated, such as `self-hosted:host,docker`        |
+| `FORGEJO_RUNNER_FETCH_INTERVAL` | Seconds between asking for tasks, 2 by default            |
+| `RUST_LOG`                      | Log filter, `info` by default                             |
 
 A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Without a scheme it runs in a
 `node:22-bookworm` container.
@@ -35,7 +36,7 @@ A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Withou
 ## Roadmap
 
 - [x] Configuration from the environment, protocol client, declaring the runner
-- [ ] Fetching tasks, reporting state and logs
+- [x] Fetching tasks, reporting state and logs
 - [ ] `run` steps on the host, cancellation and timeouts
 - [ ] Expressions, contexts, workflow commands and secret masking
 - [ ] Containers through the Docker-compatible API
