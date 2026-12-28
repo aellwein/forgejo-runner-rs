@@ -10,6 +10,7 @@ mod directories;
 mod docker;
 mod environment;
 mod files;
+mod hashing;
 mod options;
 mod outputs;
 mod prepare;
@@ -115,6 +116,7 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
     let scope = Scope {
         contexts: &contexts,
         status: Status::Success,
+        hashes: None,
     };
     let engine = settings.engine.clone();
     let services = match Services::new(engine, &name, &job.services, &scope) {

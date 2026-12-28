@@ -22,6 +22,7 @@ use crate::{
         Limits, Place,
         actions::{Bring, Used},
         environment::Control,
+        hashing::hash_files,
         meanwhile,
         program::{self, Call, Code},
         state::{Phase, Prepared, State, Work},
@@ -124,7 +125,7 @@ pub(super) async fn run(
     for (index, node) in nodes.iter().enumerate() {
         let outcome = run.outcome;
         // `None` is a step whose condition is false.
-        let Some(prepared) = run.prepare(node, Phase::Main, state).transpose() else {
+        let Some(prepared) = run.prepare(node, Phase::Main, state).await.transpose() else {
             reporter.skip_step(index, outcome);
             run.skip(node, state);
             continue;
@@ -142,7 +143,7 @@ pub(super) async fn run(
 }
 
 impl Run<'_> {
-    pub(super) fn prepare<'a>(
+    pub(super) async fn prepare<'a>(
         &self,
         node: &'a Node<'_>,
         phase: Phase,
@@ -151,7 +152,20 @@ impl Run<'_> {
         let nothing = Env::new();
         let saved = self.saved.get(&node.id).unwrap_or(&nothing);
         let used = node.used.as_deref();
-        state.prepare(node.step, used, phase, saved, self.outcome)
+        state.forget_hashes();
+        loop {
+            match state.prepare(node.step, used, phase, saved, self.outcome) {
+                // Each round knows one more, until there is nothing left to ask for.
+                Err(ExpressionError::Unhashed(patterns)) => {
+                    let workspace = self.place.directories.workspace();
+                    let hash = hash_files(&self.place.environment, &workspace, &patterns);
+                    let hash = Box::pin(hash).await;
+                    let hash = hash.map_err(|error| ExpressionError::Hashing(error.to_string()))?;
+                    state.hashed(patterns, hash);
+                }
+                prepared => return prepared,
+            }
+        }
     }
 
     /// Takes note of a step whose condition is false.
@@ -232,7 +246,7 @@ impl Run<'_> {
         if composite {
             Box::pin(self.pre(&node, state, reporter)).await;
         }
-        match self.prepare(&node, Phase::Main, state).transpose() {
+        match self.prepare(&node, Phase::Main, state).await.transpose() {
             Some(prepared) => Box::pin(self.main(&node, prepared, state, reporter)).await,
             None => (Outcome::Skipped, Env::new()),
         }
@@ -296,7 +310,7 @@ impl Run<'_> {
         node.used = node.used.or_else(|| self.found.get(&node.id).cloned());
         let node = &node;
         let Some(used) = &node.used else { return };
-        let Some(prepared) = self.prepare(node, phase, state).transpose() else {
+        let Some(prepared) = self.prepare(node, phase, state).await.transpose() else {
             return;
         };
         let name = if phase == Phase::Pre { "Pre" } else { "Post" };

@@ -12,7 +12,7 @@ use super::{
     ExpressionError, Scope, functions,
     lexer::Operator,
     parser::Expression,
-    value::{member, order, truthy},
+    value::{member, order, to_text, truthy},
 };
 
 /// A value, and whether it is the result of a filter.
@@ -88,9 +88,25 @@ impl Scope<'_> {
                     .iter()
                     .map(|argument| self.evaluate(argument))
                     .collect::<Result<Vec<_>, _>>()?;
-                functions::call(self.status, name, &arguments)?.into()
+                if name.eq_ignore_ascii_case("hashFiles") {
+                    self.hash(&arguments)?.into()
+                } else {
+                    functions::call(self.status, name, &arguments)?.into()
+                }
             }
         })
+    }
+
+    /// Hashing takes time and may run elsewhere, so it is not done here.
+    fn hash(&self, arguments: &[Value]) -> Result<Value, ExpressionError> {
+        if arguments.is_empty() {
+            return Err(ExpressionError::Arguments("hashFiles".to_owned()));
+        }
+        let patterns: Vec<String> = arguments.iter().map(to_text).collect();
+        match self.hashes.and_then(|hashes| hashes.get(&patterns)) {
+            Some(hash) => Ok(hash.clone().into()),
+            None => Err(ExpressionError::Unhashed(patterns)),
+        }
     }
 
     fn access(&self, of: &Expression, name: &Value) -> Result<Evaluated, ExpressionError> {

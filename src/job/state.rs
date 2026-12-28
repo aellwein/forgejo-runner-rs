@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     action::{Composite, Container, Runs, Source, Uses},
-    expression::{ExpressionError, Scope, Status},
+    expression::{ExpressionError, Hashes, Scope, Status},
     job::{
         actions::Used,
         files::Written,
@@ -28,6 +28,8 @@ pub(super) struct State {
     path: Option<String>,
     /// Directories that steps added to `PATH`, the latest first.
     paths: Vec<String>,
+    /// What `hashFiles` came to for the step that is being prepared.
+    hashes: Hashes,
     /// The `steps` context.
     steps: Map<String, Value>,
     /// The inputs of a composite action, which its scripts get as variables.
@@ -153,6 +155,7 @@ fn container_code(
     let scope = Scope {
         contexts: &contexts,
         status: scope.status,
+        hashes: scope.hashes,
     };
     for (name, value) in &container.env {
         env.insert(name.clone(), scope.interpolate(value)?);
@@ -217,6 +220,7 @@ impl State {
             env,
             path,
             paths: Vec::new(),
+            hashes: Hashes::new(),
             steps: Map::new(),
             inputs: Env::new(),
             exported_env: Vec::new(),
@@ -235,7 +239,26 @@ impl State {
         Scope {
             contexts: &self.contexts,
             status,
+            hashes: None,
         }
+    }
+
+    /// The scope of a step, which can ask for the hashes of files.
+    fn step_scope(&self, status: Status) -> Scope<'_> {
+        Scope {
+            hashes: Some(&self.hashes),
+            ..self.scope(status)
+        }
+    }
+
+    /// Keeps what `hashFiles(patterns)` came to.
+    pub(super) fn hashed(&mut self, patterns: Vec<String>, hash: String) {
+        self.hashes.insert(patterns, hash);
+    }
+
+    /// Forgets the hashes, as the files may change.
+    pub(super) fn forget_hashes(&mut self) {
+        self.hashes.clear();
     }
 
     /// Makes `env` the `env` context.
@@ -283,9 +306,9 @@ impl State {
         // The condition sees the environment of the step.
         let mut env = self.env.clone();
         self.show_env(&env);
-        env.extend(interpolate_env(&step.env, &self.scope(status))?);
+        env.extend(interpolate_env(&step.env, &self.step_scope(status))?);
         self.show_env(&env);
-        let scope = self.scope(status);
+        let scope = self.step_scope(status);
         if !scope.condition(condition)? {
             return Ok(None);
         }
@@ -380,6 +403,7 @@ impl State {
         }
         show_origin(&mut env, used);
         Self {
+            hashes: Hashes::new(),
             contexts,
             env,
             path: self.path.clone(),

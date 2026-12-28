@@ -44,7 +44,11 @@ impl Run<'_> {
         let level = self.levels.remove(&node.id).unwrap_or_default();
         let mut within = state.enter(env, &action.inputs, action.used, level.steps);
         for step in inner(node, &action) {
-            let Some(prepared) = self.prepare(&step, Phase::Main, &mut within).transpose() else {
+            let Some(prepared) = self
+                .prepare(&step, Phase::Main, &mut within)
+                .await
+                .transpose()
+            else {
                 self.skip(&step, &mut within);
                 continue;
             };
