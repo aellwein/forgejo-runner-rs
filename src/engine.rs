@@ -8,8 +8,12 @@
 mod address;
 mod archive;
 mod build;
+mod health;
 mod http;
+mod inspect;
+mod network;
 mod output;
+mod port;
 mod spec;
 mod tls;
 
@@ -26,7 +30,10 @@ use url::form_urlencoded;
 pub use self::{
     address::{Address, AddressError},
     build::{Build, Building},
-    spec::{Share, Spec},
+    health::{Check, Health},
+    inspect::State,
+    port::{Port, PortError},
+    spec::{NetworkOf, Share, Spec},
     tls::{Tls, TlsError},
 };
 

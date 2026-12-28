@@ -57,6 +57,9 @@ async fn start(
             Environment::Host => Share::Bind(&root),
             Environment::Container(container) => Share::Container(container.id()),
         },
+        network: None,
+        ports: &[],
+        health: None,
     };
     // A runner that was killed may have left it.
     engine.remove(name).await?;

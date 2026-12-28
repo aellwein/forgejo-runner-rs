@@ -10,10 +10,12 @@ mod directories;
 mod docker;
 mod environment;
 mod files;
+mod options;
 mod outputs;
 mod prepare;
 mod program;
 mod script;
+mod services;
 mod state;
 mod steps;
 
@@ -23,7 +25,7 @@ use std::{
     time::Duration,
 };
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::time::{self, Instant, MissedTickBehavior};
 use tracing::warn;
 use uuid::Uuid;
@@ -32,6 +34,7 @@ use self::{
     actions::{Bring, Used},
     directories::Directories,
     environment::{Container, Environment, describe},
+    services::Services,
     state::State,
 };
 use crate::{
@@ -39,6 +42,7 @@ use crate::{
     config::ServerUrl,
     context,
     engine::Engine,
+    expression::{Scope, Status},
     label::{Backend, Label},
     proto::runner::Task,
     report::{Outcome, Reporter},
@@ -106,9 +110,92 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         deadline: Instant::now() + timeout,
         report_interval: settings.report_interval,
     };
-    let containerised = matches!(backend, Backend::Container { .. });
     // Names the containers of the job, of which a runner that was killed may have left some.
     let name = format!("forgejo-runner-rs-{}-task-{}", settings.runner, task.id);
+    let scope = Scope {
+        contexts: &contexts,
+        status: Status::Success,
+    };
+    let engine = settings.engine.clone();
+    let services = match Services::new(engine, &name, &job.services, &scope) {
+        Ok(services) => services,
+        Err(problem) => {
+            reporter.log(format!("Cannot run this job: {problem}."));
+            return Outcome::Failure;
+        }
+    };
+    let outcome = match start_services(&services, limits, reporter).await {
+        Ok(running) => {
+            contexts.insert("job".to_owned(), json!({ "services": running }));
+            let facts = Facts {
+                task,
+                github: &github,
+                name: &name,
+                network: services.network(),
+            };
+            run_with_services(settings, limits, &job, backend, facts, contexts, reporter).await
+        }
+        Err(outcome) => outcome,
+    };
+    services.stop().await;
+    outcome
+}
+
+/// Starts the services of a job, which may have to be waited for.
+async fn start_services(
+    services: &Services,
+    limits: Limits,
+    reporter: &mut Reporter<'_>,
+) -> Result<Value, Outcome> {
+    if services.network().is_none() {
+        return Ok(json!({}));
+    }
+    reporter.log("Starting the services");
+    let mut log = Vec::new();
+    let started = meanwhile(
+        services.start(&mut log),
+        limits,
+        "starting the services",
+        reporter,
+    )
+    .await?;
+    started.map_err(|problem| {
+        for line in log {
+            reporter.log(line);
+        }
+        reporter.log(problem);
+        Outcome::Failure
+    })
+}
+
+/// What is known of a job whose services run.
+#[derive(Clone, Copy)]
+struct Facts<'a> {
+    task: &'a Task,
+    github: &'a Map<String, Value>,
+    /// Starts the names of the containers of the job.
+    name: &'a str,
+    /// Where the services are.
+    network: Option<&'a str>,
+}
+
+/// Runs the steps of a job where its label says.
+async fn run_with_services(
+    settings: &Settings,
+    limits: Limits,
+    job: &Job,
+    backend: Backend,
+    facts: Facts<'_>,
+    mut contexts: Map<String, Value>,
+    reporter: &mut Reporter<'_>,
+) -> Outcome {
+    let Facts {
+        task,
+        github,
+        name,
+        network,
+    } = facts;
+    let containerised = matches!(backend, Backend::Container { .. });
     let (environment, root) = match backend {
         Backend::Host => (
             Environment::Host,
@@ -117,9 +204,20 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         Backend::Container { image, platform } => {
             let root = PathBuf::from(format!("/tmp/forgejo-runner/{}", task.id));
             let platform = platform.as_deref();
-            match start_container(settings, limits, &name, &root, &image, platform, reporter).await
-            {
-                Ok(container) => (Environment::Container(container), root),
+            let wanted = Boxed {
+                name,
+                root: &root,
+                image: &image,
+                platform,
+                network,
+            };
+            match start_container(settings, limits, wanted, reporter).await {
+                Ok(container) => {
+                    let container_context = json!({ "id": container.id(), "network": network });
+                    contexts.entry("job").or_insert_with(|| json!({}))["container"] =
+                        container_context;
+                    (Environment::Container(container), root)
+                }
                 Err(outcome) => return outcome,
             }
         }
@@ -137,16 +235,16 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         environment,
         directories,
         engine: settings.engine.clone(),
-        name,
+        name: name.to_owned(),
         images: format!("forgejo-runner-rs-{}", settings.runner),
     };
-    let mut env = context::default_env(&github);
-    env.extend(context::service_env(&github, &settings.server));
+    let mut env = context::default_env(github);
+    env.extend(context::service_env(github, &settings.server));
     // The job has its access to the cache for as long as this is held.
     let lease = settings
         .cache
         .as_ref()
-        .zip(cache::Scope::of(&github))
+        .zip(cache::Scope::of(github))
         .and_then(|(cache, scope)| cache.lease(scope, containerised));
     if let Some(lease) = &lease {
         reporter.mask(lease.token());
@@ -156,12 +254,12 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
     let scratch = settings
         .work_dir
         .join(format!("{}-fetch-{}", settings.runner, task.id));
-    let mut bring = Bring::new(&github, scratch, &place.directories, &place.environment);
-    let actions = bring_actions(limits, &job, &mut bring, reporter).await;
+    let mut bring = Bring::new(github, scratch, &place.directories, &place.environment);
+    let actions = bring_actions(limits, job, &mut bring, reporter).await;
     let outcome = match actions {
         Ok(actions) => {
             let actions = (actions.as_slice(), bring);
-            execute(limits, &job, &place, actions, contexts, env, reporter).await
+            execute(limits, job, &place, actions, contexts, env, reporter).await
         }
         Err(outcome) => outcome,
     };
@@ -215,19 +313,32 @@ async fn meanwhile<T>(
     }
 }
 
+/// The container that a job is to run in.
+#[derive(Clone, Copy)]
+struct Boxed<'a> {
+    name: &'a str,
+    root: &'a Path,
+    image: &'a str,
+    platform: Option<&'a str>,
+    network: Option<&'a str>,
+}
+
 /// Starts the container of a job.
 async fn start_container(
     settings: &Settings,
     limits: Limits,
-    name: &str,
-    root: &Path,
-    image: &str,
-    platform: Option<&str>,
+    Boxed {
+        name,
+        root,
+        image,
+        platform,
+        network,
+    }: Boxed<'_>,
     reporter: &mut Reporter<'_>,
 ) -> Result<Container, Outcome> {
     reporter.log(format!("Starting a container from {image}"));
     let engine = settings.engine.clone();
-    let start = Container::start(engine.clone(), name, root, image, platform);
+    let start = Container::start(engine.clone(), name, root, image, platform, network);
     let outcome = match meanwhile(start, limits, "starting the container", reporter).await {
         Ok(Ok(container)) => return Ok(container),
         Ok(Err(error)) => {

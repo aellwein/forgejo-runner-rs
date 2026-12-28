@@ -26,7 +26,7 @@ use tracing::warn;
 
 use crate::{
     commands,
-    engine::{Command, Engine, EngineError, Exec, Image, Share, Spec},
+    engine::{Command, Engine, EngineError, Exec, Image, NetworkOf, Share, Spec},
     process::{Process, Program},
     workflow::{Env, Shell},
 };
@@ -135,7 +135,7 @@ async fn run(engine: &Engine, container: &str, arguments: &[&str]) -> Result<i64
     wait_for(engine, &id).await
 }
 
-async fn wait_for(engine: &Engine, exec: &str) -> Result<i64, EngineError> {
+pub(super) async fn wait_for(engine: &Engine, exec: &str) -> Result<i64, EngineError> {
     loop {
         if let Some(code) = engine.exit_code(exec).await? {
             return Ok(code);
@@ -170,6 +170,7 @@ impl Container {
         root: &Path,
         image: &str,
         platform: Option<&str>,
+        network: Option<&str>,
     ) -> Result<Self, EngineError> {
         let known = Self::image(&engine, image, platform).await?;
         let path = known
@@ -191,6 +192,9 @@ impl Container {
             env: &BTreeMap::new(),
             directory: None,
             share: Share::Volume(&root),
+            network: network.map(|name| NetworkOf { name, alias: None }),
+            ports: &[],
+            health: None,
         };
         let id = engine.create(name, &spec, platform).await?;
         engine.start(&id).await?;

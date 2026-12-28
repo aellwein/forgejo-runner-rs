@@ -43,6 +43,9 @@ fn spec<'a>(image: &'a str, entrypoint: &'a [String]) -> Spec<'a> {
         env: &NO_ENV,
         directory: None,
         share: Share::Volume("/shared"),
+        network: None,
+        ports: &[],
+        health: None,
     }
 }
 
