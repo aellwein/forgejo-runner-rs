@@ -48,3 +48,12 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as described in
+[SECURITY.md](SECURITY.md).
+
+## License
+
+[GPL-3.0-or-later](LICENSE). Parts from other projects are listed in [NOTICE](NOTICE).
