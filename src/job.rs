@@ -33,6 +33,7 @@ use self::{
     state::State,
 };
 use crate::{
+    cache::{self, Cache},
     config::ServerUrl,
     context,
     engine::Engine,
@@ -48,6 +49,8 @@ const CLEANUP: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub labels: Vec<Label>,
+    /// The cache that jobs may use.
+    pub cache: Option<Cache>,
     /// The instance of the runner, whose services steps use.
     pub server: ServerUrl,
     /// Holds a directory for each running task.
@@ -101,6 +104,7 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         deadline: Instant::now() + timeout,
         report_interval: settings.report_interval,
     };
+    let containerised = matches!(backend, Backend::Container { .. });
     let (environment, root) = match backend {
         Backend::Host => (
             Environment::Host,
@@ -133,6 +137,16 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
     };
     let mut env = context::default_env(&github);
     env.extend(context::service_env(&github, &settings.server));
+    // The job has its access to the cache for as long as this is held.
+    let lease = settings
+        .cache
+        .as_ref()
+        .zip(cache::Scope::of(&github))
+        .and_then(|(cache, scope)| cache.lease(scope, containerised));
+    if let Some(lease) = &lease {
+        reporter.mask(lease.token());
+        env.insert("ACTIONS_CACHE_URL".to_owned(), lease.url().to_owned());
+    }
     reporter.plan(job.steps.len());
     let actions = bring_actions(settings, limits, task.id, &job, &place, &github, reporter);
     let outcome = match actions.await {

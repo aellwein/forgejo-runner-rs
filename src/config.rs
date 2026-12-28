@@ -11,7 +11,10 @@ use thiserror::Error;
 use url::Url;
 use uuid::Uuid;
 
-use crate::label::{Label, LabelError};
+use crate::{
+    cache,
+    label::{Label, LabelError},
+};
 
 pub const URL: &str = "FORGEJO_INSTANCE_URL";
 pub const UUID: &str = "FORGEJO_RUNNER_UUID";
@@ -22,12 +25,17 @@ pub const FETCH_INTERVAL: &str = "FORGEJO_RUNNER_FETCH_INTERVAL";
 pub const WORK_DIR: &str = "FORGEJO_RUNNER_WORK_DIR";
 pub const TIMEOUT: &str = "FORGEJO_RUNNER_TIMEOUT";
 pub const ENGINE: &str = "FORGEJO_RUNNER_DOCKER_HOST";
+pub const CACHE_DIR: &str = "FORGEJO_RUNNER_CACHE_DIR";
+pub const CACHE_SIZE: &str = "FORGEJO_RUNNER_CACHE_SIZE";
+pub const CACHE_HOST: &str = "FORGEJO_RUNNER_CACHE_HOST";
 /// What other tools use, so it counts if `ENGINE` is not set.
 pub const DOCKER_HOST: &str = "DOCKER_HOST";
 
 const DEFAULT_FETCH_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_ENGINE: &str = "unix:///var/run/docker.sock";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
+/// In MiB.
+const DEFAULT_CACHE_SIZE: u64 = 10 * 1024;
 
 /// The address of a Forgejo instance: an http or https URL with a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +106,8 @@ pub struct Config {
     pub timeout: Duration,
     /// The socket of the container engine.
     pub engine: PathBuf,
+    /// The cache of `actions/cache`. `None` if it is switched off.
+    pub cache: Option<cache::Options>,
 }
 
 #[derive(Debug, Error)]
@@ -120,6 +130,10 @@ pub enum ConfigError {
     WorkDir,
     #[error("{ENGINE} or {DOCKER_HOST} must be the path of a socket, as `unix:///path`")]
     Engine,
+    #[error("{CACHE_SIZE} must be a number of MiB, or 0 for no cache")]
+    CacheSize,
+    #[error("{CACHE_DIR} must be an absolute path")]
+    CacheDir,
     #[error(transparent)]
     Label(#[from] LabelError),
 }
@@ -182,6 +196,19 @@ impl Config {
         if !engine.is_absolute() {
             return Err(ConfigError::Engine);
         }
+        let size = match get(CACHE_SIZE) {
+            Some(size) => size.parse().map_err(|_| ConfigError::CacheSize)?,
+            None => DEFAULT_CACHE_SIZE,
+        };
+        let directory = get(CACHE_DIR).map_or_else(|| work_dir.join("cache"), PathBuf::from);
+        if !directory.is_absolute() {
+            return Err(ConfigError::CacheDir);
+        }
+        let cache = (size > 0).then(|| cache::Options {
+            directory,
+            size: size.saturating_mul(1024 * 1024),
+            host: get(CACHE_HOST),
+        });
 
         Ok(Self {
             url,
@@ -192,6 +219,7 @@ impl Config {
             work_dir,
             timeout,
             engine,
+            cache,
         })
     }
 }
@@ -267,6 +295,32 @@ mod tests {
         assert!(matches!(
             load(&[(WORK_DIR, "work")]),
             Err(ConfigError::WorkDir)
+        ));
+    }
+
+    #[test]
+    fn sets_up_the_cache() {
+        let default = load(&[(WORK_DIR, "/work")]).unwrap().cache.unwrap();
+        assert_eq!(default.directory, PathBuf::from("/work/cache"));
+        assert_eq!(default.size, DEFAULT_CACHE_SIZE * 1024 * 1024);
+        assert_eq!(default.host, None);
+        let set = [
+            (CACHE_DIR, "/cache"),
+            (CACHE_SIZE, "1"),
+            (CACHE_HOST, "runner"),
+        ];
+        let cache = load(&set).unwrap().cache.unwrap();
+        assert_eq!(cache.directory, PathBuf::from("/cache"));
+        assert_eq!(cache.size, 1024 * 1024);
+        assert_eq!(cache.host.as_deref(), Some("runner"));
+        assert_eq!(load(&[(CACHE_SIZE, "0")]).unwrap().cache, None);
+        assert!(matches!(
+            load(&[(CACHE_SIZE, "much")]),
+            Err(ConfigError::CacheSize)
+        ));
+        assert!(matches!(
+            load(&[(CACHE_DIR, "here")]),
+            Err(ConfigError::CacheDir)
         ));
     }
 

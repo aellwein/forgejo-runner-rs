@@ -48,6 +48,9 @@ To release, set the version in `Cargo.toml` and push a tag of the same name, suc
 | `FORGEJO_RUNNER_WORK_DIR`       | Directory for job workspaces, in the temporary directory by default          |
 | `FORGEJO_RUNNER_TIMEOUT`        | Longest time a job may run, in seconds, 3 hours by default                   |
 | `FORGEJO_RUNNER_DOCKER_HOST`    | Socket of the container engine, else `DOCKER_HOST` or `/var/run/docker.sock` |
+| `FORGEJO_RUNNER_CACHE_DIR`      | Directory of the cache, `cache` in the work directory by default             |
+| `FORGEJO_RUNNER_CACHE_SIZE`     | Most MiB that the cache takes, 10240 by default, 0 switches it off           |
+| `FORGEJO_RUNNER_CACHE_HOST`     | Name or address under which jobs reach the runner, if it has to be said      |
 | `RUST_LOG`                      | Log filter, `info` by default                                                |
 
 A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Without a scheme it runs in a
@@ -96,6 +99,21 @@ Their `run` and `uses` steps run one after the other and are logged as one step 
 - What they write to `GITHUB_ENV` and `GITHUB_PATH` stays for the rest of the job.
 - Actions can use each other up to 10 deep.
 
+## Cache
+
+The runner serves the cache of `actions/cache` itself, over HTTP on a port that it picks. Keep its directory
+on a volume, or the cache is gone with the container. Two runners must not share a directory.
+
+- A job reads and writes the entries of its repository, through a URL of its own that ends with the job.
+- A pull request also reads them, but what it writes is seen only by later runs of the same pull request.
+- Entries are removed when unused for 7 days or 30 days old, and the least recently used ones when the
+  cache is full.
+- Jobs on the host reach the runner on `127.0.0.1`. Jobs in containers use the address of the runner's
+  network interface. Set `FORGEJO_RUNNER_CACHE_HOST` if they cannot reach that; the runner then listens on
+  all interfaces.
+- This protects jobs in containers from each other. Jobs on the host run as the user of the runner and can
+  change the files of the cache directly.
+
 ## Jobs in containers
 
 A `docker` label runs each job in a container of its own, which is removed afterwards. It needs Docker or
@@ -127,7 +145,7 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] Composite actions
 - [ ] Docker and local actions
 - [x] Artifacts
-- [ ] Cache
+- [x] Cache
 - [ ] Matrix, service containers and reusable workflows
 - [ ] The rest of the workflow syntax
 

@@ -10,8 +10,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use forgejo_runner::{
-    client::Client, config::Config, engine::Engine, init, job::Settings, label::Backend,
-    poll::Poller, proto::runner::DeclareRequest,
+    cache::Cache, client::Client, config::Config, engine::Engine, init, job::Settings,
+    label::Backend, poll::Poller, proto::runner::DeclareRequest,
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -82,7 +82,9 @@ async fn serve() -> Result<()> {
         // It may come up later, and jobs on the host do not need it.
         warn!(error = %error, "the container engine is not there");
     }
+    let cache = Cache::optional(config.cache.as_ref(), needs_engine).await;
     let settings = Settings {
+        cache,
         server: config.url.clone(),
         labels: config.labels,
         work_dir: config.work_dir,

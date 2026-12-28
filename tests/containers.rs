@@ -19,6 +19,7 @@ use forgejo_runner::{
     engine::Engine,
     proto::runner::{Result as TaskResult, Task},
 };
+use prost_types::{Struct, Value, value::Kind};
 use tokio::sync::OnceCell;
 
 /// An image without `bash`.
@@ -185,4 +186,42 @@ async fn fails_the_steps_after_the_container_stopped() {
 
     use TaskResult::Failure;
     assert_eq!(report.steps(), [Failure, Failure], "{:?}", report.lines);
+}
+
+#[tokio::test]
+async fn reaches_the_cache_from_a_container() {
+    let Ok(socket) = env::var("FORGEJO_RUNNER_TEST_ENGINE") else {
+        return;
+    };
+    let repository = Value {
+        kind: Some(Kind::StringValue("o/r".to_owned())),
+    };
+    let task = Task {
+        id: 9020,
+        context: Some(Struct {
+            fields: [("repository".to_owned(), repository)].into(),
+        }),
+        ..Task::default()
+    };
+    WARM_UP.get_or_init(|| warm_up(&socket)).await;
+    let job = r#"    runs-on: boxed
+    steps:
+      - run: wget -S -q -O /dev/null "${ACTIONS_CACHE_URL}_apis/artifactcache/cache?keys=a&version=v" 2>&1
+"#;
+
+    let report = run_task(
+        "container-cache",
+        job,
+        Duration::from_secs(60),
+        TaskResult::Unspecified,
+        task,
+        (IMAGE, &socket),
+    )
+    .await;
+
+    assert!(
+        report.log_of(0).iter().any(|line| line.contains("204")),
+        "{:?}",
+        report.lines
+    );
 }

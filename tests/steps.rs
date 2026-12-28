@@ -632,3 +632,36 @@ async fn gives_steps_the_token_of_the_instance_and_masks_it() {
 
     assert_eq!(report.log_of(0), ["***", "/api/actions_pipeline/"]);
 }
+
+#[tokio::test]
+async fn gives_a_job_a_url_of_its_own_for_the_cache() {
+    let repository = Value {
+        kind: Some(Kind::StringValue("o/r".to_owned())),
+    };
+    let task = Task {
+        context: Some(Struct {
+            fields: [("repository".to_owned(), repository)].into(),
+        }),
+        ..Task::default()
+    };
+    let job = r#"    runs-on: test
+    steps:
+      - run: |
+          node -e 'fetch(process.env.ACTIONS_CACHE_URL + "_apis/artifactcache/cache?keys=a&version=v")
+            .then((found) => console.log(found.status))'
+          echo "$ACTIONS_CACHE_URL"
+"#;
+
+    let report = run_task(
+        "cache",
+        job,
+        Duration::from_secs(30),
+        TaskResult::Unspecified,
+        task,
+        NO_ENGINE,
+    )
+    .await;
+
+    assert_eq!(report.log_of(0)[0], "204", "{:?}", report.lines);
+    assert!(report.log_of(0)[1].ends_with("/***/"), "{:?}", report.lines);
+}
