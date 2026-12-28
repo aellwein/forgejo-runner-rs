@@ -1,5 +1,8 @@
 # forgejo-runner-rs
 
+[![CI](https://github.com/aellwein/forgejo-runner-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/aellwein/forgejo-runner-rs/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/aellwein/forgejo-runner-rs/graph/badge.svg?token=2BTkJYWTFO)](https://codecov.io/gh/aellwein/forgejo-runner-rs)
+
 A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner written in Rust, rewritten
 from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
@@ -47,6 +50,7 @@ A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Withou
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo llvm-cov   # coverage, needs cargo-llvm-cov
 ```
 
 ## Contributing
