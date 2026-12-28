@@ -6,9 +6,9 @@
 A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner written in Rust, rewritten
 from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
-**Status:** it runs `run` steps and JavaScript actions on the host or in a container, with `if`,
-expressions and secrets. A job that needs anything else, such as a composite action or a matrix, fails
-and says why.
+**Status:** it runs `run` steps, JavaScript actions and composite actions on the host or in a
+container, with `if`, expressions and secrets. A job that needs anything else, such as a Docker action or
+a matrix, fails and says why.
 
 ## Scope
 
@@ -77,7 +77,18 @@ The runner fetches over HTTP itself and needs no `git` for that.
   sent in clear text.
 - `pre`, `main` and `post` run with `pre-if` and `post-if`.
 - Actions are fetched anew for every job.
-- Composite actions, Docker actions and local actions (`uses: ./path`) are not supported yet.
+- Docker actions and local actions (`uses: ./path`) are not supported yet.
+
+### Composite actions
+
+Their `run` and `uses` steps run one after the other and are logged as one step of the job.
+
+- They see their own `inputs` and `steps`, and no `secrets`. `success()` and `failure()` ask about the
+  steps of the action alone.
+- As in Forgejo Runner, their scripts also find the inputs in `INPUT_*` variables. Actions that they use
+  get only their own.
+- What they write to `GITHUB_ENV` and `GITHUB_PATH` stays for the rest of the job.
+- Actions can use each other up to 10 deep.
 
 ## Jobs in containers
 
@@ -107,7 +118,8 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] Expressions, contexts, workflow commands and secret masking
 - [x] Containers through the Docker-compatible API
 - [x] JavaScript actions
-- [ ] Composite, Docker and local actions
+- [x] Composite actions
+- [ ] Docker and local actions
 - [ ] Cache and artifact support
 - [ ] Matrix, service containers and reusable workflows
 - [ ] The rest of the workflow syntax

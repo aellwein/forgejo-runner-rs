@@ -12,7 +12,7 @@ use thiserror::Error;
 
 pub use self::{
     git::Credentials,
-    manifest::{Input, Manifest, ManifestError, Node},
+    manifest::{Composite, Input, Manifest, ManifestError, Node, Runs},
     reference::{Reference, same_server},
 };
 

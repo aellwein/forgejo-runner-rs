@@ -356,10 +356,7 @@ async fn fetches_a_commit_and_follows_the_conditions_of_an_action() {
 async fn says_why_it_cannot_use_an_action() {
     let forge = Forge::start("cannot", false, Duration::ZERO).await;
     forge.repository("tools/empty", &[("README", "nothing")]);
-    forge.repository(
-        "tools/composite",
-        &[("action.yml", "runs: { using: composite }")],
-    );
+    forge.repository("tools/docker", &[("action.yml", "runs: { using: docker }")]);
 
     let broken = forge.repository("tools/binary", &[("README", "nothing")]);
     fs::write(broken.join("action.yml"), [0xff, 0xfe]).unwrap();
@@ -372,8 +369,8 @@ async fn says_why_it_cannot_use_an_action() {
         ("manifest", "tools/empty@v1", "it has no `action.yml`"),
         (
             "kind",
-            "tools/composite@v1",
-            "\"composite\" are not supported yet",
+            "tools/docker@v1",
+            "\"docker\" are not supported yet",
         ),
     ] {
         let job = format!("    runs-on: test\n    steps: [{{ uses: {uses} }}]\n");
@@ -504,6 +501,306 @@ async fn does_not_wait_longer_than_the_job_may_take() {
 
     assert_eq!(report.result(), TaskResult::Failure);
     assert_logged(&report, "Timed out while fetching actions.");
+}
+
+/// A composite action that uses a JavaScript action and another composite action.
+const OUTER: &str = r#"
+inputs:
+  name: { default: composite }
+  token: { default: 'from-the-outer-action' }
+outputs:
+  greeted: { value: '${{ steps.greet.outputs.greeted }}' }
+  inner: { value: '${{ steps.inner.outputs.said }}' }
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      run: |
+        echo "input $INPUT_NAME ${{ inputs.name }}"
+        echo "secrets '${{ secrets.GITHUB_TOKEN }}'"
+        echo "from $GITHUB_ACTION_REPOSITORY@$GITHUB_ACTION_REF"
+        echo "EXPORTED=by-${{ inputs.name }}" >> "$GITHUB_ENV"
+        echo "$GITHUB_ACTION_PATH/bin" >> "$GITHUB_PATH"
+    - run: tool "${{ github.action_path == env.GITHUB_ACTION_PATH }}"
+    - id: greet
+      uses: tools/greet@v1
+      with: { who-to greet: '${{ inputs.name }}' }
+    - id: inner
+      uses: tools/inner@v1
+    - if: false
+      run: echo not-reached
+"#;
+
+const INNER: &str = r#"
+outputs:
+  said: { value: '${{ steps.say.outputs.said }}' }
+runs:
+  using: composite
+  steps:
+    - id: say
+      run: |
+        echo "inner sees ${INPUT_NAME:-nothing} and $EXPORTED"
+        echo "said=deep" >> "$GITHUB_OUTPUT"
+"#;
+
+/// Creates the composite actions and those that they use.
+fn create_composite_actions(forge: &Forge) {
+    let greet = forge.repository("tools/greet", GREET);
+    symlink("data", greet.join("link")).unwrap();
+    commit(&greet);
+    git(&greet, &["tag", "-f", "-a", "-m", "release", "v1"]);
+    forge.repository("tools/inner", &[("action.yml", INNER)]);
+    let outer = forge.repository(
+        "tools/outer",
+        &[
+            ("action.yml", OUTER),
+            ("bin/tool", "#!/bin/sh\necho \"tool $1\"\n"),
+        ],
+    );
+    let tool = outer.join("bin/tool");
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    commit(&outer);
+    git(&outer, &["tag", "-f", "-a", "-m", "release", "v1"]);
+}
+
+/// Uses the composite action, and shows what it passes on.
+fn composite_job(label: &str) -> String {
+    format!(
+        r#"    runs-on: {label}
+    steps:
+      - id: outer
+        uses: tools/outer@v1
+        with: {{ name: Forgejo }}
+      - run: |
+          echo "$EXPORTED ${{{{ steps.outer.outputs.greeted }}}} ${{{{ steps.outer.outputs.inner }}}}"
+          tool later
+"#
+    )
+}
+
+fn assert_composite_ran(report: &Report) {
+    assert_eq!(report.result(), TaskResult::Success, "{:?}", report.lines);
+    let log = report.log_of(0);
+    for line in [
+        "input Forgejo Forgejo",
+        "secrets ''",
+        "from tools/outer@v1",
+        "tool true",
+        "hello Forgejoundefined",
+        // A nested action gets its own token, not the input of the same name around it.
+        "token ***",
+        "inner sees nothing and by-Forgejo",
+    ] {
+        assert!(log.iter().any(|l| l == line), "{line:?} is not in {log:?}");
+    }
+    assert_eq!(report.log_of(1), ["by-Forgejo Forgejo deep", "tool later"]);
+    let order: Vec<&str> = report
+        .lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("pre ") || line.starts_with("post "))
+        .collect();
+    assert_eq!(order, ["pre Forgejo", "post 12"]);
+}
+
+#[tokio::test]
+async fn runs_the_steps_of_composite_actions() {
+    let forge = Forge::start("composite", false, Duration::ZERO).await;
+    create_composite_actions(&forge);
+
+    let report = forge
+        .run("composite", &composite_job("test"), NO_ENGINE)
+        .await;
+
+    assert_composite_ran(&report);
+    assert_eq!(report.steps(), [TaskResult::Success, TaskResult::Success]);
+}
+
+#[tokio::test]
+async fn a_composite_action_has_a_status_of_its_own() {
+    let forge = Forge::start("status", false, Duration::ZERO).await;
+    forge.repository(
+        "tools/fails",
+        &[(
+            "action.yml",
+            r#"
+runs:
+  using: composite
+  steps:
+    - run: echo first
+    - { id: soft, run: exit 1, continue-on-error: true }
+    - run: echo "${{ steps.soft.outcome }} ${{ steps.soft.conclusion }}"
+    - run: exit 1
+    - run: echo not-reached
+    - { if: failure(), run: echo cleaning }
+"#,
+        )],
+    );
+
+    let report = forge
+        .run(
+            "status",
+            r"    runs-on: test
+    steps:
+      - run: exit 1
+      - if: always()
+        uses: tools/fails@v1
+      - run: echo skipped
+",
+            NO_ENGINE,
+        )
+        .await;
+
+    assert_eq!(report.result(), TaskResult::Failure);
+    assert_eq!(
+        report.steps(),
+        [
+            TaskResult::Failure,
+            TaskResult::Failure,
+            TaskResult::Skipped
+        ]
+    );
+    let log: Vec<&str> = report
+        .log_of(1)
+        .iter()
+        .map(String::as_str)
+        .filter(|line| !line.contains("exit"))
+        .collect();
+    assert_eq!(log, ["first", "failure success", "cleaning"]);
+}
+
+#[tokio::test]
+async fn continues_after_a_composite_action_whose_programs_around_the_steps_fail() {
+    let forge = Forge::start("soft", false, Duration::ZERO).await;
+    let manifest = action("pre: fail.js, main: main.js, post: fail.js");
+    forge.repository(
+        "tools/fragile",
+        &[
+            ("action.yml", &manifest),
+            ("main.js", "console.log('main')"),
+            ("fail.js", "process.exit(1)"),
+        ],
+    );
+    forge.repository(
+        "tools/wraps",
+        &[(
+            "action.yml",
+            "runs: { using: composite, steps: [{ uses: tools/fragile@v1 }] }",
+        )],
+    );
+
+    let report = forge
+        .run(
+            "soft",
+            r"    runs-on: test
+    steps:
+      - uses: tools/wraps@v1
+        continue-on-error: true
+",
+            NO_ENGINE,
+        )
+        .await;
+
+    assert_eq!(report.result(), TaskResult::Success, "{:?}", report.lines);
+    assert_logged(&report, "Pre tools/fragile@v1");
+    assert_logged(&report, "Post tools/fragile@v1");
+}
+
+#[tokio::test]
+async fn limits_the_time_of_a_composite_action_as_a_whole() {
+    let forge = Forge::start("limit", false, Duration::ZERO).await;
+    forge.repository(
+        "tools/slow",
+        &[(
+            "action.yml",
+            "runs: { using: composite, steps: [{ run: sleep 40 }, { run: sleep 40 }] }",
+        )],
+    );
+
+    let report = forge
+        .run(
+            "limit",
+            "    runs-on: test\n    steps: [{ uses: tools/slow@v1, timeout-minutes: 0 }]\n",
+            NO_ENGINE,
+        )
+        .await;
+
+    assert_eq!(report.result(), TaskResult::Failure, "{:?}", report.lines);
+    assert_logged(&report, "Timed out after");
+}
+
+#[tokio::test]
+async fn refuses_actions_that_use_each_other_without_end() {
+    let forge = Forge::start("endless", false, Duration::ZERO).await;
+    forge.repository(
+        "tools/self",
+        &[(
+            "action.yml",
+            "runs: { using: composite, steps: [{ uses: tools/self@v1 }] }",
+        )],
+    );
+
+    let report = forge
+        .run(
+            "endless",
+            "    runs-on: test\n    steps: [{ uses: tools/self@v1 }]\n",
+            NO_ENGINE,
+        )
+        .await;
+
+    assert_eq!(report.result(), TaskResult::Failure);
+    assert_logged(&report, "actions are nested more than 10 deep");
+}
+
+#[tokio::test]
+async fn says_what_is_wrong_in_a_composite_action() {
+    let forge = Forge::start("wrong", false, Duration::ZERO).await;
+    forge.repository(
+        "tools/wrong",
+        &[(
+            "action.yml",
+            r#"
+outputs:
+  o: { value: '${{ matrix.os }}' }
+runs:
+  using: composite
+  steps:
+    - run: echo "${{ matrix.os }}"
+"#,
+        )],
+    );
+
+    let report = forge
+        .run(
+            "wrong",
+            "    runs-on: test\n    steps: [{ uses: tools/wrong@v1 }]\n",
+            NO_ENGINE,
+        )
+        .await;
+
+    assert_eq!(report.result(), TaskResult::Failure);
+    assert_logged(&report, "Cannot run the step: ");
+    assert_logged(&report, "Cannot set the output \"o\": ");
+}
+
+/// Needs a container engine, so it does nothing unless one is named.
+#[tokio::test]
+async fn runs_a_composite_action_in_a_container() {
+    let Ok(engine) = env::var("FORGEJO_RUNNER_TEST_ENGINE") else {
+        return;
+    };
+    let forge = Forge::start("boxed-composite", false, Duration::ZERO).await;
+    create_composite_actions(&forge);
+
+    let report = forge
+        .run(
+            "boxed-composite",
+            &composite_job("boxed"),
+            (NODE_IMAGE, &engine),
+        )
+        .await;
+
+    assert_composite_ran(&report);
 }
 
 /// Needs a container engine, so it does nothing unless one is named.

@@ -24,8 +24,8 @@ pub(super) struct Written {
 }
 
 impl StepFiles {
-    pub(super) fn new(directory: &Path, index: usize) -> Self {
-        let file = |name: &str| directory.join(format!("{name}-{index}"));
+    pub(super) fn new(directory: &Path, id: &str) -> Self {
+        let file = |name: &str| directory.join(format!("{name}-{id}"));
         Self {
             env: file("env"),
             output: file("output"),

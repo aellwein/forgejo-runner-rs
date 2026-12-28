@@ -17,16 +17,39 @@ use tokio::task;
 use tracing::warn;
 
 use crate::{
-    action::{self, Action, ActionError, Credentials, Manifest, Reference},
+    action::{self, Action, ActionError, Credentials, Manifest, Reference, Runs},
     job::{directories::Directories, environment::Environment, environment::describe},
-    workflow::{Job, Run},
+    workflow::{Job, Run, Step},
 };
+
+/// Composite actions that use each other may go this deep.
+const DEPTH: usize = 10;
 
 /// The action of a step, where the step can run it.
 pub(super) struct Used {
     pub(super) reference: Reference,
     pub(super) manifest: Manifest,
     pub(super) directory: PathBuf,
+    /// The actions of the steps of a composite action, one for each step.
+    pub(super) steps: Vec<Option<Used>>,
+}
+
+impl Used {
+    /// Whether the action, or one that it uses, has something to run before the steps of the job.
+    pub(super) fn has_pre(&self) -> bool {
+        match &self.manifest.runs {
+            Runs::Node(node) => node.pre.is_some(),
+            Runs::Composite(_) => self.steps.iter().flatten().any(Self::has_pre),
+        }
+    }
+
+    /// Like [`has_pre`](Self::has_pre), for after the steps.
+    pub(super) fn has_post(&self) -> bool {
+        match &self.manifest.runs {
+            Runs::Node(node) => node.post.is_some(),
+            Runs::Composite(_) => self.steps.iter().flatten().any(Self::has_post),
+        }
+    }
 }
 
 /// Interrupts a fetch that is no longer waited for.
@@ -38,8 +61,18 @@ impl Drop for Interrupt {
     }
 }
 
-/// Fetches and unpacks the action of every step that uses one, in the order of the steps.
-/// `scratch` is where a repository is kept while it is fetched.
+/// What brings actions into a job.
+struct Bring<'a> {
+    github: &'a Map<String, Value>,
+    /// Where a repository is kept while it is fetched.
+    scratch: &'a Path,
+    directories: &'a Directories,
+    environment: &'a Environment,
+    fetched: HashMap<String, Action>,
+}
+
+/// Fetches and unpacks the action of every step that uses one, and those that composite actions
+/// use. Returns them in the order of the steps.
 ///
 /// An error tells why the job cannot run.
 pub(super) async fn prepare(
@@ -49,37 +82,77 @@ pub(super) async fn prepare(
     directories: &Directories,
     environment: &Environment,
 ) -> Result<Vec<Option<Used>>, String> {
-    let mut fetched: HashMap<String, Action> = HashMap::new();
-    let mut used = Vec::new();
-    for (index, step) in job.steps.iter().enumerate() {
-        let Run::Action { reference, .. } = &step.run else {
-            used.push(None);
-            continue;
-        };
+    let mut bring = Bring {
+        github,
+        scratch,
+        directories,
+        environment,
+        fetched: HashMap::new(),
+    };
+    bring.steps(&job.steps, "", 0).await
+}
+
+impl Bring<'_> {
+    /// The actions of `steps`, whose places start with `prefix`.
+    async fn steps(
+        &mut self,
+        steps: &[Step],
+        prefix: &str,
+        depth: usize,
+    ) -> Result<Vec<Option<Used>>, String> {
+        let mut used = Vec::new();
+        for (index, step) in steps.iter().enumerate() {
+            used.push(match &step.run {
+                Run::Script { .. } => None,
+                Run::Action { reference, .. } => {
+                    let id = format!("{prefix}{index}");
+                    Some(Box::pin(self.action(reference, &id, depth)).await?)
+                }
+            });
+        }
+        Ok(used)
+    }
+
+    async fn action(
+        &mut self,
+        reference: &Reference,
+        id: &str,
+        depth: usize,
+    ) -> Result<Used, String> {
         let cannot = |reason: String| format!("Cannot use the action {reference}: {reason}.");
+        if depth == DEPTH {
+            return Err(cannot(format!("actions are nested more than {DEPTH} deep")));
+        }
         let name = reference.to_string();
-        let action = match fetched.get(&name) {
+        let action = match self.fetched.get(&name) {
             Some(action) => action.clone(),
             None => {
-                let action = fetch(reference, github, scratch)
+                let action = fetch(reference, self.github, self.scratch)
                     .await
                     .map_err(|error| cannot(describe(&error)))?;
-                fetched.insert(name, action.clone());
+                self.fetched.insert(name, action.clone());
                 action
             }
         };
-        let directory = directories.action(index);
-        environment
+        let directory = self.directories.action(id);
+        self.environment
             .unpack(&directory, action.files)
             .await
             .map_err(|error| cannot(describe(&error)))?;
-        used.push(Some(Used {
+        let steps = match &action.manifest.runs {
+            Runs::Node(_) => Vec::new(),
+            Runs::Composite(composite) => {
+                self.steps(&composite.steps, &format!("{id}-"), depth + 1)
+                    .await?
+            }
+        };
+        Ok(Used {
             reference: reference.clone(),
             manifest: action.manifest,
             directory: directory.join(&reference.path),
-        }));
+            steps,
+        })
     }
-    Ok(used)
 }
 
 async fn fetch(
