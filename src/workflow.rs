@@ -125,7 +125,7 @@ struct RawJob {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
-struct RawStep {
+pub(crate) struct RawStep {
     run: Option<String>,
     uses: Option<String>,
     #[serde(default)]
@@ -161,6 +161,58 @@ fn refuse_keys(what: &str, keys: &BTreeMap<String, IgnoredAny>) -> Result<(), Wo
     }
 }
 
+impl Step {
+    /// Reads a step, with the `shell` and `working_directory` of those that set none.
+    pub(crate) fn read(
+        step: RawStep,
+        shell: Option<&str>,
+        working_directory: Option<&str>,
+    ) -> Result<Self, WorkflowError> {
+        refuse_keys("step", &step.other)?;
+        let run = match (step.run, step.uses) {
+            (Some(text), None) => {
+                if !step.with.is_empty() {
+                    return Err(unsupported("`with` of a step with `run`"));
+                }
+                let shell = match step.shell.as_deref().or(shell) {
+                    None => Shell::Default,
+                    Some("bash") => Shell::Bash,
+                    Some("sh") => Shell::Sh,
+                    Some(other) => return Err(unsupported(&format!("the shell {other:?}"))),
+                };
+                let working_directory = step
+                    .working_directory
+                    .or_else(|| working_directory.map(str::to_owned));
+                Run::Script {
+                    text,
+                    shell,
+                    working_directory,
+                }
+            }
+            (None, Some(uses)) => {
+                if step.shell.is_some() || step.working_directory.is_some() {
+                    return Err(unsupported("`shell` or `working-directory` with `uses`"));
+                }
+                let reference = Reference::parse(&uses)
+                    .ok_or_else(|| unsupported(&format!("`uses: {uses}`")))?;
+                Run::Action {
+                    reference,
+                    with: step.with,
+                }
+            }
+            _ => return Err(unsupported("a step without one of `run` and `uses`")),
+        };
+        Ok(Self {
+            id: step.id,
+            condition: step.condition,
+            run,
+            env: step.env,
+            timeout: step.timeout_minutes.map(minutes),
+            continue_on_error: step.continue_on_error,
+        })
+    }
+}
+
 impl Job {
     /// Reads the job from the workflow of a task.
     ///
@@ -185,51 +237,7 @@ impl Job {
         let steps = job
             .steps
             .into_iter()
-            .map(|step| {
-                refuse_keys("step", &step.other)?;
-                let run = match (step.run, step.uses) {
-                    (Some(text), None) => {
-                        if !step.with.is_empty() {
-                            return Err(unsupported("`with` of a step with `run`"));
-                        }
-                        let shell = match step.shell.as_deref().or(shell.as_deref()) {
-                            None => Shell::Default,
-                            Some("bash") => Shell::Bash,
-                            Some("sh") => Shell::Sh,
-                            Some(other) => {
-                                return Err(unsupported(&format!("the shell {other:?}")));
-                            }
-                        };
-                        Run::Script {
-                            text,
-                            shell,
-                            working_directory: step
-                                .working_directory
-                                .or_else(|| working_directory.clone()),
-                        }
-                    }
-                    (None, Some(uses)) => {
-                        if step.shell.is_some() || step.working_directory.is_some() {
-                            return Err(unsupported("`shell` or `working-directory` with `uses`"));
-                        }
-                        let reference = Reference::parse(&uses)
-                            .ok_or_else(|| unsupported(&format!("`uses: {uses}`")))?;
-                        Run::Action {
-                            reference,
-                            with: step.with,
-                        }
-                    }
-                    _ => return Err(unsupported("a step without one of `run` and `uses`")),
-                };
-                Ok(Step {
-                    id: step.id,
-                    condition: step.condition,
-                    run,
-                    env: step.env,
-                    timeout: step.timeout_minutes.map(minutes),
-                    continue_on_error: step.continue_on_error,
-                })
-            })
+            .map(|step| Step::read(step, shell.as_deref(), working_directory.as_deref()))
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(Self {

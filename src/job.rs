@@ -1,11 +1,13 @@
 //! Runs one task: prepares its job and its directory, runs the steps and sets the outputs.
 
 mod actions;
+mod composite;
 mod directories;
 mod environment;
 mod files;
 mod outputs;
 mod prepare;
+mod program;
 mod script;
 mod state;
 mod steps;

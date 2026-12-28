@@ -1,20 +1,24 @@
-//! Runs the steps of a job in order, and decides what each one and the job come to.
+//! Runs the steps of a job in order, with what their actions run before and after them, and
+//! decides what each one and the job come to. The steps of composite actions are run here too,
+//! one level at a time: see [`composite`](super::composite).
 
-use std::mem;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
-use std::time::{Duration, SystemTime};
-
+use serde_json::{Map, Value};
 use tokio::time::Instant;
 
 use crate::{
+    expression::ExpressionError,
     job::{
         Limits, Place,
         actions::Used,
         environment::Control,
-        script::{self, End, Script},
+        program::{self, Call, Code},
         state::{Phase, Prepared, State, Work},
     },
-    process::Program,
     report::{Outcome, Reporter},
     workflow::{Env, Job, Step},
 };
@@ -22,17 +26,59 @@ use crate::{
 /// How long a step has that runs after its job was cancelled or ran out of time.
 const CLEANUP: Duration = Duration::from_secs(5 * 60);
 
+/// A step and the action that it uses.
+#[derive(Clone)]
+pub(super) struct Node<'a> {
+    /// Its place among all steps, such as `2`, or `2-0` for a step of a composite action.
+    pub(super) id: String,
+    pub(super) step: &'a Step,
+    pub(super) used: Option<&'a Used>,
+}
+
+/// The steps of a job or composite action, whose places start with `prefix`.
+pub(super) fn nodes<'a>(
+    prefix: &str,
+    steps: &'a [Step],
+    used: &'a [Option<Used>],
+) -> Vec<Node<'a>> {
+    steps
+        .iter()
+        .zip(used)
+        .enumerate()
+        .map(|(index, (step, used))| Node {
+            id: format!("{prefix}{index}"),
+            step,
+            used: used.as_ref(),
+        })
+        .collect()
+}
+
+/// What a composite action keeps between its phases.
+#[derive(Default)]
+pub(super) struct Level {
+    pub(super) inputs: Env,
+    /// Its `steps` context.
+    pub(super) steps: Map<String, Value>,
+}
+
 /// The job whose steps are running.
-struct Run<'a> {
+pub(super) struct Run<'a> {
     place: &'a Place,
     report_interval: Duration,
     deadline: Instant,
+    /// When the composite action that is running must be done, if it has a time of its own.
+    pub(super) limit: Option<Instant>,
     /// What steps leave running lives until the job ends.
     finished: Vec<Control>,
-    /// What the action of each step keeps for its other programs.
-    saved: Vec<Env>,
-    /// What the job comes to so far.
-    outcome: Outcome,
+    /// What each action keeps for its other programs.
+    saved: HashMap<String, Env>,
+    /// The steps whose main program ran, so that there is something to clean up.
+    ran: HashSet<String>,
+    pub(super) levels: HashMap<String, Level>,
+    /// What the job, or the composite action that is running, comes to so far.
+    pub(super) outcome: Outcome,
+    /// Whether the job was cancelled. Only what cleans up runs then.
+    cancelled: bool,
 }
 
 /// Runs what comes before the steps, the steps, and what comes after them. `used` holds the
@@ -49,67 +95,75 @@ pub(super) async fn run(
         place,
         report_interval: limits.report_interval,
         deadline: limits.deadline,
+        limit: None,
         finished: Vec::new(),
-        saved: vec![Env::new(); job.steps.len()],
+        saved: HashMap::new(),
+        ran: HashSet::new(),
+        levels: HashMap::new(),
         outcome: Outcome::Success,
+        cancelled: false,
     };
-    let steps = || job.steps.iter().zip(used).enumerate();
+    let nodes = nodes("", &job.steps, used);
 
-    for (index, (step, used)) in steps() {
-        run.around(index, step, used.as_ref(), Phase::Pre, state, reporter)
-            .await;
+    for node in &nodes {
+        run.pre(node, state, reporter).await;
     }
-
-    // Whether the main program of a step ran, so that there is something to clean up.
-    let mut ran = vec![false; job.steps.len()];
-    for (index, (step, used)) in steps() {
+    for (index, node) in nodes.iter().enumerate() {
         let outcome = run.outcome;
-        let prepared = state.prepare(step, used.as_ref(), Phase::Main, &run.saved[index], outcome);
         // `None` is a step whose condition is false.
-        let Some(prepared) = prepared.transpose() else {
+        let Some(prepared) = run.prepare(node, Phase::Main, state).transpose() else {
             reporter.skip_step(index, outcome);
-            state.remember(step, Outcome::Skipped, Outcome::Skipped, &Env::new());
+            run.skip(node, state);
             continue;
         };
-
         reporter.start_step(index);
-        let (step_outcome, outputs) = match prepared {
-            Ok(prepared) => {
-                ran[index] = true;
-                run.program(index, step, prepared, state, reporter).await
-            }
-            Err(error) => {
-                reporter.log(format!("Cannot run the step: {error}"));
-                (Outcome::Failure, Env::new())
-            }
-        };
+        let (step_outcome, outputs) = run.main(node, prepared, state, reporter).await;
         reporter.end_step(index, step_outcome);
-
-        let conclusion = if step_outcome == Outcome::Failure && step.continue_on_error {
-            Outcome::Success
-        } else {
-            step_outcome
-        };
-        state.remember(step, step_outcome, conclusion, &outputs);
-        run.count(step_outcome, conclusion);
+        run.finish(node, step_outcome, &outputs, state);
     }
-
     // The last to set up is the first to clean up.
-    for (index, (step, used)) in steps().rev() {
-        if ran[index] {
-            run.around(index, step, used.as_ref(), Phase::Post, state, reporter)
-                .await;
-        }
+    for node in nodes.iter().rev() {
+        run.post(node, state, reporter).await;
     }
     run.outcome
 }
 
 impl Run<'_> {
+    pub(super) fn prepare<'a>(
+        &self,
+        node: &Node<'a>,
+        phase: Phase,
+        state: &mut State,
+    ) -> Result<Option<Prepared<'a>>, ExpressionError> {
+        let nothing = Env::new();
+        let saved = self.saved.get(&node.id).unwrap_or(&nothing);
+        state.prepare(node.step, node.used, phase, saved, self.outcome)
+    }
+
+    /// Takes note of a step whose condition is false.
+    pub(super) fn skip(&self, node: &Node<'_>, state: &mut State) {
+        state.remember(node.step, Outcome::Skipped, Outcome::Skipped, &Env::new());
+    }
+
+    /// Takes note of what a step came to.
+    pub(super) fn finish(
+        &mut self,
+        node: &Node<'_>,
+        outcome: Outcome,
+        outputs: &Env,
+        state: &mut State,
+    ) {
+        let conclusion = conclusion(node.step, outcome);
+        state.remember(node.step, outcome, conclusion, outputs);
+        self.count(outcome, conclusion);
+    }
+
     /// Takes into account what a step or one of its programs came to.
     fn count(&mut self, outcome: Outcome, conclusion: Outcome) {
         // Nothing lets a job continue after its time, or a cancelled one succeed or fail.
         let out_of_time = outcome == Outcome::Failure && Instant::now() >= self.deadline;
         if outcome == Outcome::Cancelled {
+            self.cancelled = true;
             self.outcome = Outcome::Cancelled;
         } else if self.outcome != Outcome::Cancelled
             && (conclusion == Outcome::Failure || out_of_time)
@@ -118,135 +172,132 @@ impl Run<'_> {
         }
     }
 
-    /// Runs what an action has to run before or after the steps, if anything.
+    /// Runs the step itself. Returns what it came to and its outputs.
+    pub(super) async fn main(
+        &mut self,
+        node: &Node<'_>,
+        prepared: Result<Prepared<'_>, ExpressionError>,
+        state: &mut State,
+        reporter: &mut Reporter<'_>,
+    ) -> (Outcome, Env) {
+        let Prepared { env, work } = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                reporter.log(format!("Cannot run the step: {error}"));
+                return (Outcome::Failure, Env::new());
+            }
+        };
+        self.ran.insert(node.id.clone());
+        match work {
+            Work::Program(code) => self.program(node, code, env, state, reporter).await,
+            Work::Composite(action) => self.composite(node, action, env, state, reporter).await,
+        }
+    }
+
+    /// Runs what the action of a step has to run before the steps, if anything.
+    pub(super) async fn pre(
+        &mut self,
+        node: &Node<'_>,
+        state: &mut State,
+        reporter: &mut Reporter<'_>,
+    ) {
+        self.around(node, Phase::Pre, state, reporter).await;
+    }
+
+    /// Runs what the action of a step that ran has to run after the steps, if anything.
+    pub(super) async fn post(
+        &mut self,
+        node: &Node<'_>,
+        state: &mut State,
+        reporter: &mut Reporter<'_>,
+    ) {
+        if self.ran.contains(&node.id) {
+            self.around(node, Phase::Post, state, reporter).await;
+        }
+    }
+
     async fn around(
         &mut self,
-        index: usize,
-        step: &Step,
-        used: Option<&Used>,
+        node: &Node<'_>,
         phase: Phase,
         state: &mut State,
         reporter: &mut Reporter<'_>,
     ) {
-        let Some(action) = used else { return };
-        let prepared = state.prepare(step, used, phase, &self.saved[index], self.outcome);
-        let Some(prepared) = prepared.transpose() else {
+        let Some(used) = node.used else { return };
+        let Some(prepared) = self.prepare(node, phase, state).transpose() else {
             return;
         };
         let name = if phase == Phase::Pre { "Pre" } else { "Post" };
-        reporter.log(format!("{name} {}", action.reference));
         let outcome = match prepared {
-            Ok(prepared) => self.program(index, step, prepared, state, reporter).await.0,
+            Ok(Prepared {
+                env,
+                work: Work::Program(code),
+            }) => {
+                reporter.log(format!("{name} {}", used.reference));
+                self.program(node, code, env, state, reporter).await.0
+            }
+            // Its steps count for themselves.
+            Ok(Prepared {
+                env,
+                work: Work::Composite(action),
+            }) => {
+                self.composite_around(node, phase, action, env, state, reporter)
+                    .await;
+                return;
+            }
             Err(error) => {
+                reporter.log(format!("{name} {}", used.reference));
                 reporter.log(format!("Cannot run it: {error}"));
                 Outcome::Failure
             }
         };
-        let conclusion = if outcome == Outcome::Failure && step.continue_on_error {
-            Outcome::Success
-        } else {
-            outcome
-        };
-        self.count(outcome, conclusion);
+        self.count(outcome, conclusion(node.step, outcome));
     }
 
-    /// Runs one program of a step. Returns what it came to and its outputs.
     async fn program(
         &mut self,
-        index: usize,
-        step: &Step,
-        prepared: Prepared,
+        node: &Node<'_>,
+        code: Code,
+        env: Env,
         state: &mut State,
         reporter: &mut Reporter<'_>,
     ) -> (Outcome, Env) {
-        // After a cancellation only what cleans up still runs.
-        let cancelled = self.outcome == Outcome::Cancelled;
-        let mut limit = if cancelled || Instant::now() >= self.deadline {
+        let mut limit = if self.cancelled || Instant::now() >= self.deadline {
             Instant::now() + CLEANUP
         } else {
             self.deadline
         };
-        if let Some(timeout) = step.timeout {
+        if let Some(composite) = self.limit {
+            limit = limit.min(composite);
+        }
+        if let Some(timeout) = node.step.timeout {
             limit = limit.min(Instant::now() + timeout);
         }
-
-        let started = SystemTime::now();
-        let files = self.place.directories.files(index);
-        let mut env = prepared.env;
-        let workspace = self.place.directories.workspace();
-        let script_file = self.place.directories.script(index);
-        let end = async {
-            files.create(&mut env, &self.place.environment).await?;
-            let (program, directory) = match &prepared.work {
-                Work::Script {
-                    text,
-                    shell,
-                    working_directory,
-                } => {
-                    self.place.environment.write(&script_file, text).await?;
-                    let program = Program::Script {
-                        shell: *shell,
-                        file: &script_file,
-                    };
-                    let directory = match working_directory {
-                        Some(directory) => workspace.join(directory),
-                        None => workspace.clone(),
-                    };
-                    (program, directory)
-                }
-                Work::Node { file } => (Program::Node { file }, workspace.clone()),
-            };
-            let script = Script {
-                program,
-                directory,
-                env,
-                deadline: limit,
-                cancellable: !cancelled,
-                report_interval: self.report_interval,
-            };
-            script::run(
-                script,
-                &self.place.environment,
-                &mut self.finished,
-                &mut self.saved[index],
-                reporter,
-            )
-            .await
-        }
-        .await;
-
-        let mut outcome = match end {
-            Ok(End::Succeeded) => Outcome::Success,
-            Ok(End::Failed) => Outcome::Failure,
-            Ok(End::Cancelled) => {
-                reporter.log("The job was cancelled.");
-                Outcome::Cancelled
-            }
-            Ok(End::TimedOut) => {
-                let after = started.elapsed().unwrap_or_default().as_secs();
-                reporter.log(format!("Timed out after {after} seconds."));
-                Outcome::Failure
-            }
-            Err(error) => {
-                reporter.log(format!("Cannot run the step: {error}"));
-                Outcome::Failure
-            }
+        let call = Call {
+            id: node.id.clone(),
+            code,
+            env,
+            limit,
+            cancellable: !self.cancelled,
         };
+        program::run(
+            call,
+            self.place,
+            self.report_interval,
+            &mut self.finished,
+            self.saved.entry(node.id.clone()).or_default(),
+            state,
+            reporter,
+        )
+        .await
+    }
+}
 
-        let mut outputs = Env::new();
-        match files.read(&self.place.environment).await {
-            Ok(mut written) => {
-                outputs = mem::take(&mut written.outputs);
-                self.saved[index].append(&mut written.state);
-                state.apply(written, reporter);
-            }
-            Err(error) => {
-                reporter.log(format!("Cannot read what the step wrote: {error}"));
-                if outcome == Outcome::Success {
-                    outcome = Outcome::Failure;
-                }
-            }
-        }
-        (outcome, outputs)
+/// What a step counts as, which `continue-on-error` can change.
+fn conclusion(step: &Step, outcome: Outcome) -> Outcome {
+    if outcome == Outcome::Failure && step.continue_on_error {
+        Outcome::Success
+    } else {
+        outcome
     }
 }

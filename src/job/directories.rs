@@ -50,18 +50,18 @@ impl Directories {
         self.root.join("event.json")
     }
 
-    /// Where the action of the step `index` is unpacked.
-    pub(super) fn action(&self, index: usize) -> PathBuf {
-        self.root.join("actions").join(index.to_string())
+    /// Where the action of the step `id` is unpacked.
+    pub(super) fn action(&self, id: &str) -> PathBuf {
+        self.root.join("actions").join(id)
     }
 
-    /// Where the script of the step `index` is written.
-    pub(super) fn script(&self, index: usize) -> PathBuf {
-        self.root.join(format!("step-{index}"))
+    /// Where the script of the step `id` is written.
+    pub(super) fn script(&self, id: &str) -> PathBuf {
+        self.root.join(format!("step-{id}"))
     }
 
-    pub(super) fn files(&self, index: usize) -> StepFiles {
-        StepFiles::new(&self.root, index)
+    pub(super) fn files(&self, id: &str) -> StepFiles {
+        StepFiles::new(&self.root, id)
     }
 
     /// Tells the steps and the expressions where things are.

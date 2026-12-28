@@ -1,14 +1,15 @@
 //! What the steps of a job share and pass on to each other: the contexts and the environment.
 
-use std::path::PathBuf;
+use std::mem;
 
 use serde_json::{Map, Value, json};
 
 use crate::{
+    action::{Composite, Runs},
     expression::{ExpressionError, Scope, Status},
-    job::{actions::Used, files::Written},
+    job::{actions::Used, files::Written, program::Code},
     report::{Outcome, Reporter},
-    workflow::{Env, Job, Run, Shell, Step},
+    workflow::{Env, Job, Run, Step},
 };
 
 pub(super) struct State {
@@ -21,22 +22,30 @@ pub(super) struct State {
     paths: Vec<String>,
     /// The `steps` context.
     steps: Map<String, Value>,
+    /// The inputs of a composite action, which its scripts get as variables.
+    inputs: Env,
+    /// What steps wrote for those that follow, to pass on to the level above.
+    exported_env: Vec<(String, String)>,
+    exported_paths: Vec<String>,
 }
 
 /// A step with its expressions evaluated.
-pub(super) struct Prepared {
+pub(super) struct Prepared<'a> {
     pub(super) env: Env,
-    pub(super) work: Work,
+    pub(super) work: Work<'a>,
 }
 
-pub(super) enum Work {
-    Script {
-        text: String,
-        shell: Shell,
-        working_directory: Option<String>,
-    },
-    /// The JavaScript file of an action.
-    Node { file: PathBuf },
+pub(super) enum Work<'a> {
+    Program(Code),
+    Composite(Action<'a>),
+}
+
+/// A composite action whose steps are to run.
+pub(super) struct Action<'a> {
+    pub(super) used: &'a Used,
+    pub(super) composite: &'a Composite,
+    /// What the steps see as their inputs.
+    pub(super) inputs: Env,
 }
 
 /// Which of the programs of a step runs. A script has only the main one.
@@ -60,30 +69,31 @@ fn input_variable(name: &str) -> String {
     format!("INPUT_{name}")
 }
 
-/// Adds what an action gets: its inputs, what its earlier programs saved, and where it is.
-fn show_action(
-    env: &mut Env,
-    used: &Used,
-    with: &Env,
-    saved: &Env,
-    scope: &Scope<'_>,
-) -> Result<(), ExpressionError> {
+/// The inputs of an action by their names: what the step gives it, and the defaults.
+fn inputs_of(used: &Used, with: &Env, scope: &Scope<'_>) -> Result<Env, ExpressionError> {
     let mut inputs = Env::new();
     for (name, value) in with {
-        inputs.insert(input_variable(name), scope.interpolate(value)?);
+        inputs.insert(name.clone(), scope.interpolate(value)?);
     }
     for (name, input) in &used.manifest.inputs {
         let variable = input_variable(name);
         if let Some(default) = &input.default
-            && !inputs.contains_key(&variable)
+            && !with.keys().any(|given| input_variable(given) == variable)
         {
-            inputs.insert(variable, scope.interpolate(default)?);
+            inputs.insert(name.clone(), scope.interpolate(default)?);
         }
     }
-    env.extend(inputs);
-    for (name, value) in saved {
-        env.insert(format!("STATE_{name}"), value.clone());
-    }
+    Ok(inputs)
+}
+
+fn input_variables(inputs: &Env) -> impl Iterator<Item = (String, String)> {
+    inputs
+        .iter()
+        .map(|(name, value)| (input_variable(name), value.clone()))
+}
+
+/// Adds where an action is.
+fn show_origin(env: &mut Env, used: &Used) {
     let reference = &used.reference;
     let repository = format!("{}/{}", reference.owner, reference.repository);
     for (name, value) in [
@@ -93,7 +103,16 @@ fn show_action(
     ] {
         env.insert(format!("GITHUB_ACTION_{name}"), value);
     }
-    Ok(())
+}
+
+/// Adds what a JavaScript action gets: its inputs, what its earlier programs saved, and where it
+/// is.
+fn show_action(env: &mut Env, used: &Used, inputs: &Env, saved: &Env) {
+    env.extend(input_variables(inputs));
+    for (name, value) in saved {
+        env.insert(format!("STATE_{name}"), value.clone());
+    }
+    show_origin(env, used);
 }
 
 fn result_name(outcome: Outcome) -> &'static str {
@@ -136,6 +155,9 @@ impl State {
             path,
             paths: Vec::new(),
             steps: Map::new(),
+            inputs: Env::new(),
+            exported_env: Vec::new(),
+            exported_paths: Vec::new(),
         };
         for level in [&job.workflow_env, &job.env] {
             let mut env = state.env.clone();
@@ -158,33 +180,31 @@ impl State {
         self.contexts.insert("env".to_owned(), json!(env));
     }
 
-    /// Evaluates the `phase` of a step of a job that stands at `outcome`. `used` is its action,
-    /// if it uses one, and `saved` what that kept. `None` if there is nothing to run, as the
-    /// condition is false or the action has no such program.
-    pub(super) fn prepare(
+    /// Evaluates the `phase` of a step of a job or composite action that stands at `outcome`.
+    /// `used` is its action, if it uses one, and `saved` what that kept. `None` if there is
+    /// nothing to run, as the condition is false or the action has nothing for the phase.
+    pub(super) fn prepare<'a>(
         &mut self,
         step: &Step,
-        used: Option<&Used>,
+        used: Option<&'a Used>,
         phase: Phase,
         saved: &Env,
         outcome: Outcome,
-    ) -> Result<Option<Prepared>, ExpressionError> {
-        let node = used.map(|used| &used.manifest.node);
+    ) -> Result<Option<Prepared<'a>>, ExpressionError> {
+        let runs = used.map(|used| &used.manifest.runs);
         // What runs before and after the steps does so unless its action says otherwise.
-        let (program, condition) = match phase {
-            Phase::Main => (node.map(|node| &node.main), step.condition.as_deref()),
-            Phase::Pre => (
-                node.and_then(|node| node.pre.as_ref()),
-                node.and_then(|node| node.pre_if.as_deref())
-                    .or(Some("always()")),
-            ),
-            Phase::Post => (
-                node.and_then(|node| node.post.as_ref()),
-                node.and_then(|node| node.post_if.as_deref())
-                    .or(Some("always()")),
-            ),
+        let condition = match (phase, runs) {
+            (Phase::Main, _) => step.condition.as_deref(),
+            (Phase::Pre, Some(Runs::Node(node))) => node.pre_if.as_deref().or(Some("always()")),
+            (Phase::Post, Some(Runs::Node(node))) => node.post_if.as_deref().or(Some("always()")),
+            (Phase::Pre | Phase::Post, _) => Some("always()"),
         };
-        if phase != Phase::Main && program.is_none() {
+        let nothing = match phase {
+            Phase::Main => false,
+            Phase::Pre => !used.is_some_and(Used::has_pre),
+            Phase::Post => !used.is_some_and(Used::has_post),
+        };
+        if nothing {
             return Ok(None);
         }
 
@@ -202,32 +222,52 @@ impl State {
         if !scope.condition(condition)? {
             return Ok(None);
         }
-        let work = match (&step.run, used, program) {
+        let work = match (&step.run, used) {
             (
                 Run::Script {
                     text,
                     shell,
                     working_directory,
                 },
-                ..,
-            ) => Work::Script {
-                text: scope.interpolate(text)?,
-                shell: *shell,
-                working_directory: working_directory
-                    .as_deref()
-                    .map(|directory| scope.interpolate(directory))
-                    .transpose()?,
-            },
-            (Run::Action { with, .. }, Some(used), Some(program)) => {
-                show_action(&mut env, used, with, saved, &scope)?;
-                Work::Node {
-                    file: used.directory.join(program),
+                _,
+            ) => {
+                env.extend(input_variables(&self.inputs));
+                Work::Program(Code::Script {
+                    text: scope.interpolate(text)?,
+                    shell: *shell,
+                    working_directory: working_directory
+                        .as_deref()
+                        .map(|directory| scope.interpolate(directory))
+                        .transpose()?,
+                })
+            }
+            (Run::Action { with, .. }, Some(used)) => {
+                let inputs = inputs_of(used, with, &scope)?;
+                match &used.manifest.runs {
+                    Runs::Composite(composite) => Work::Composite(Action {
+                        used,
+                        composite,
+                        inputs,
+                    }),
+                    Runs::Node(node) => {
+                        let file = match phase {
+                            Phase::Pre => node.pre.as_ref(),
+                            Phase::Main => Some(&node.main),
+                            Phase::Post => node.post.as_ref(),
+                        };
+                        let Some(file) = file else { return Ok(None) };
+                        show_action(&mut env, used, &inputs, saved);
+                        Work::Program(Code::Node {
+                            file: used.directory.join(file),
+                        })
+                    }
                 }
             }
             // Every action is brought before the first step.
-            (Run::Action { .. }, ..) => return Ok(None),
+            (Run::Action { .. }, None) => return Ok(None),
         };
-        if !self.paths.is_empty() {
+        // The steps of a composite action add the paths themselves.
+        if !self.paths.is_empty() && matches!(work, Work::Program(_)) {
             let path = env
                 .get("PATH")
                 .cloned()
@@ -239,10 +279,63 @@ impl State {
         Ok(Some(Prepared { env, work }))
     }
 
+    /// The state for the steps of the composite action `used`, which start with `env` and have
+    /// run `steps` so far. They see its `inputs` and no secrets.
+    pub(super) fn enter(
+        &self,
+        mut env: Env,
+        inputs: &Env,
+        used: &Used,
+        steps: Map<String, Value>,
+    ) -> Self {
+        let mut contexts = self.contexts.clone();
+        contexts.insert("inputs".to_owned(), json!(inputs));
+        contexts.insert("secrets".to_owned(), json!({}));
+        for name in ["github", "forgejo"] {
+            if let Some(Value::Object(context)) = contexts.get_mut(name) {
+                let directory = used.directory.display().to_string();
+                context.insert("action_path".to_owned(), directory.into());
+            }
+        }
+        show_origin(&mut env, used);
+        Self {
+            contexts,
+            env,
+            path: self.path.clone(),
+            paths: self.paths.clone(),
+            steps,
+            inputs: inputs.clone(),
+            exported_env: Vec::new(),
+            exported_paths: Vec::new(),
+        }
+    }
+
+    /// Takes over what the steps of a composite action wrote for those that follow, and returns
+    /// its `steps` context.
+    pub(super) fn leave(&mut self, mut inner: Self) -> Map<String, Value> {
+        for path in mem::take(&mut inner.exported_paths) {
+            self.add_path(path);
+        }
+        for (name, value) in mem::take(&mut inner.exported_env) {
+            self.export(name, value);
+        }
+        inner.steps
+    }
+
+    fn add_path(&mut self, path: String) {
+        self.exported_paths.push(path.clone());
+        self.paths.insert(0, path);
+    }
+
+    fn export(&mut self, name: String, value: String) {
+        self.exported_env.push((name.clone(), value.clone()));
+        self.env.insert(name, value);
+    }
+
     /// Takes over the environment and the paths that a step wrote.
     pub(super) fn apply(&mut self, written: Written, reporter: &mut Reporter<'_>) {
         for path in written.paths {
-            self.paths.insert(0, path);
+            self.add_path(path);
         }
         for (name, value) in written.env {
             // These describe the job, which a step cannot change.
@@ -251,7 +344,7 @@ impl State {
                     "{name} is set by the runner and cannot be changed."
                 ));
             } else {
-                self.env.insert(name, value);
+                self.export(name, value);
             }
         }
     }

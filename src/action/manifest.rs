@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::workflow::{RawStep, Step, WorkflowError};
+
 /// The programs of a JavaScript action, as paths in its directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
@@ -17,6 +19,21 @@ pub struct Node {
     pub post_if: Option<String>,
 }
 
+/// The steps of a composite action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Composite {
+    pub steps: Vec<Step>,
+    /// May hold expressions, which see the steps.
+    pub outputs: BTreeMap<String, String>,
+}
+
+/// What an action runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Runs {
+    Node(Node),
+    Composite(Composite),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Input {
     /// May hold expressions.
@@ -27,7 +44,7 @@ pub struct Input {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub inputs: BTreeMap<String, Input>,
-    pub node: Node,
+    pub runs: Runs,
 }
 
 #[derive(Debug, Error)]
@@ -38,13 +55,23 @@ pub enum ManifestError {
     Unsupported(String),
     #[error("`action.yml` has no `runs.main`")]
     NoMain,
+    #[error("in `action.yml`: {0}")]
+    Step(#[from] WorkflowError),
 }
 
 #[derive(Deserialize)]
 struct RawManifest {
     #[serde(default)]
     inputs: BTreeMap<String, Option<Input>>,
+    #[serde(default)]
+    outputs: BTreeMap<String, RawOutput>,
     runs: RawRuns,
+}
+
+#[derive(Deserialize)]
+struct RawOutput {
+    /// Only composite actions set it.
+    value: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -56,34 +83,43 @@ struct RawRuns {
     main: Option<String>,
     post: Option<String>,
     post_if: Option<String>,
+    #[serde(default)]
+    steps: Vec<RawStep>,
 }
 
 impl Manifest {
     pub(super) fn parse(text: &str) -> Result<Self, ManifestError> {
         let raw: RawManifest = serde_saphyr::from_str(text).map_err(Box::new)?;
         let runs = raw.runs;
-        // Like Forgejo, the version is left to the `node` of the job.
-        if !matches!(
-            runs.using.as_str(),
-            "node12" | "node16" | "node20" | "node24"
-        ) {
-            return Err(ManifestError::Unsupported(runs.using));
-        }
-        let inputs = raw
-            .inputs
-            .into_iter()
-            .map(|(name, input)| (name, input.unwrap_or_default()))
-            .collect();
-        Ok(Self {
-            inputs,
-            node: Node {
+        let runs = match runs.using.as_str() {
+            // Like Forgejo, the version is left to the `node` of the job.
+            "node12" | "node16" | "node20" | "node24" => Runs::Node(Node {
                 pre: runs.pre,
                 pre_if: runs.pre_if,
                 main: runs.main.ok_or(ManifestError::NoMain)?,
                 post: runs.post,
                 post_if: runs.post_if,
-            },
-        })
+            }),
+            "composite" => Runs::Composite(Composite {
+                steps: runs
+                    .steps
+                    .into_iter()
+                    .map(|step| Step::read(step, None, None))
+                    .collect::<Result<_, _>>()?,
+                outputs: raw
+                    .outputs
+                    .into_iter()
+                    .filter_map(|(name, output)| Some((name, output.value?)))
+                    .collect(),
+            }),
+            _ => return Err(ManifestError::Unsupported(runs.using)),
+        };
+        let inputs = raw
+            .inputs
+            .into_iter()
+            .map(|(name, input)| (name, input.unwrap_or_default()))
+            .collect();
+        Ok(Self { inputs, runs })
     }
 }
 
@@ -114,20 +150,48 @@ runs:
         );
         assert_eq!(manifest.inputs["depth"].default.as_deref(), Some("1"));
         assert_eq!(manifest.inputs["path"], Input::default());
-        assert_eq!(manifest.node.main, "dist/index.js");
-        assert_eq!(manifest.node.pre, None);
-        assert_eq!(manifest.node.post_if.as_deref(), Some("success()"));
+        let node = Node {
+            pre: None,
+            pre_if: None,
+            main: "dist/index.js".to_owned(),
+            post: Some("dist/index.js".to_owned()),
+            post_if: Some("success()".to_owned()),
+        };
+        assert_eq!(manifest.runs, Runs::Node(node));
+    }
+
+    #[test]
+    fn reads_a_composite_action() {
+        let manifest = Manifest::parse(
+            r"
+outputs:
+  version: { description: x, value: '${{ steps.a.outputs.v }}' }
+  unset: { description: y }
+runs:
+  using: composite
+  steps:
+    - { id: a, run: x, shell: sh }
+    - uses: actions/checkout@v4
+",
+        )
+        .unwrap();
+        assert!(matches!(
+            &manifest.runs,
+            Runs::Composite(composite)
+                if composite.steps.len() == 2 && composite.outputs.keys().eq(["version"])
+        ));
     }
 
     #[test]
     fn refuses_other_actions() {
-        for using in ["composite", "docker"] {
-            let manifest = format!("runs: {{ using: {using} }}");
-            assert!(matches!(
-                Manifest::parse(&manifest),
-                Err(ManifestError::Unsupported(_))
-            ));
-        }
+        assert!(matches!(
+            Manifest::parse("runs: { using: docker }"),
+            Err(ManifestError::Unsupported(_))
+        ));
+        assert!(matches!(
+            Manifest::parse("runs: { using: composite, steps: [{ uses: ./local }] }"),
+            Err(ManifestError::Step(_))
+        ));
         assert!(matches!(
             Manifest::parse("runs: { using: node20 }"),
             Err(ManifestError::NoMain)
