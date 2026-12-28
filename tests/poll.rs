@@ -5,6 +5,7 @@ use prost_types::{Struct, Value, value::Kind};
 use forgejo_runner::{
     client::Client,
     config::{self, Config},
+    job::Settings,
     poll::Poller,
     proto::runner::{
         FetchTaskResponse, Result as TaskResult, Task, UpdateLogRequest, UpdateLogResponse,
@@ -30,7 +31,17 @@ fn poller(server: &MockServer) -> Poller {
         })
     })
     .unwrap();
-    Poller::new(Client::new(&config).unwrap(), Duration::from_millis(1))
+    let settings = Settings {
+        labels: config.labels.clone(),
+        work_dir: config.work_dir.clone(),
+        timeout: config.timeout,
+        report_interval: Duration::from_secs(1),
+    };
+    Poller::new(
+        Client::new(&config).unwrap(),
+        Duration::from_millis(1),
+        settings,
+    )
 }
 
 fn protobuf(message: &impl Message) -> ResponseTemplate {

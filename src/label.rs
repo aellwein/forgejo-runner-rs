@@ -5,7 +5,7 @@ use std::str::FromStr;
 use thiserror::Error;
 
 /// The image of a container label that names none.
-pub const DEFAULT_IMAGE: &str = "node:22-bookworm";
+pub const DEFAULT_IMAGE: &str = "node:26-trixie";
 
 /// Where the jobs of a label run.
 #[derive(Debug, Clone, PartialEq, Eq)]

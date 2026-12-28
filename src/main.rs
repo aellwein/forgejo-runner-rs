@@ -1,7 +1,9 @@
-use std::{env, io};
+use std::{env, io, time::Duration};
 
 use anyhow::{Context, Result};
-use forgejo_runner::{client::Client, config::Config, poll::Poller, proto::runner::DeclareRequest};
+use forgejo_runner::{
+    client::Client, config::Config, job::Settings, poll::Poller, proto::runner::DeclareRequest,
+};
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::watch,
@@ -40,7 +42,6 @@ async fn main() -> Result<()> {
         .unwrap_or_default();
 
     info!(name = runner.name, labels = ?runner.labels, "runner declared");
-    warn!("running steps is not implemented yet, so every job fails");
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -54,7 +55,13 @@ async fn main() -> Result<()> {
         // Fails only if the poller is gone already.
         let _ = shutdown.send(true);
     });
-    Poller::new(client, config.fetch_interval)
+    let settings = Settings {
+        labels: config.labels,
+        work_dir: config.work_dir,
+        timeout: config.timeout,
+        report_interval: Duration::from_secs(1),
+    };
+    Poller::new(client, config.fetch_interval, settings)
         .run(shutdown_requested)
         .await;
     Ok(())

@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     client::{Client, ClientError},
-    job,
+    job::{self, Settings},
     proto::runner::{FetchTaskRequest, Task},
     report::Reporter,
 };
@@ -17,6 +17,7 @@ use crate::{
 pub struct Poller {
     client: Client,
     interval: Duration,
+    settings: Settings,
     /// The version of the task queue that the server told last, or 0 to make it look again.
     tasks_version: i64,
     /// Kept until a fetch succeeds, so that the server can hand out the same task again if its
@@ -26,10 +27,11 @@ pub struct Poller {
 
 impl Poller {
     #[must_use]
-    pub fn new(client: Client, interval: Duration) -> Self {
+    pub fn new(client: Client, interval: Duration, settings: Settings) -> Self {
         Self {
             client,
             interval,
+            settings,
             tasks_version: 0,
             request_key: Uuid::new_v4(),
         }
@@ -88,7 +90,7 @@ impl Poller {
     async fn handle(&self, task: &Task) {
         info!(task = task.id, "task received");
         let mut reporter = Reporter::new(&self.client, task.id, self.interval);
-        let outcome = job::run(task, &mut reporter);
+        let outcome = job::run(task, &self.settings, &mut reporter).await;
         match reporter.finish(outcome).await {
             Ok(()) => info!(task = task.id, ?outcome, "task reported"),
             Err(error) => error!(task = task.id, %error, "cannot report the task"),
