@@ -24,7 +24,8 @@ use tracing::warn;
 
 use crate::{
     action::{
-        self, Action, ActionError, Container, Credentials, Image, Manifest, Reference, Runs, Uses,
+        self, Action, ActionError, Container, Credentials, Image, Manifest, Reference, Runs,
+        Source, Uses,
     },
     job::{directories::Directories, environment::Environment, environment::describe},
     workflow::{Run, Step},
@@ -146,7 +147,7 @@ impl<'a> Bring<'a> {
     /// The action of a step that names an image, which needs nothing to be fetched.
     fn image(&self, image: &Image) -> Used {
         let container = Container {
-            image: image.clone(),
+            image: Source::Image(image.clone()),
             entrypoint: None,
             args: Vec::new(),
             env: BTreeMap::new(),

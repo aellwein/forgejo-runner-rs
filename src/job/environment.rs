@@ -5,14 +5,22 @@
 //! Where the steps of a job run: on the host or in a container. It knows how to keep files and
 //! start scripts there, and nothing about steps.
 
-use std::{collections::BTreeMap, error::Error, io, iter::successors, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    io::{self, Write},
+    iter::successors,
+    path::Path,
+    time::Duration,
+};
 
 use bytes::Bytes;
-use tar::Archive;
+use tar::{Archive, Builder};
 use tokio::{
     fs::{self, DirBuilder},
     sync::{mpsc, oneshot},
-    task, time,
+    task::{self, JoinHandle},
+    time,
 };
 use tracing::warn;
 
@@ -61,6 +69,8 @@ pub(super) enum Control {
         engine: Engine,
         container: String,
     },
+    /// The build of the image of an action.
+    Build(JoinHandle<bool>),
 }
 
 /// The message of an error and of what caused it.
@@ -73,6 +83,42 @@ pub(super) fn describe(error: &(dyn Error + 'static)) -> String {
 
 fn failed(error: EngineError) -> io::Error {
     io::Error::other(describe(&error))
+}
+
+/// The most that the files for the build of an image may take.
+const LARGEST_CONTEXT: usize = 256 * 1024 * 1024;
+
+/// Takes no more than `room` bytes.
+struct Bounded {
+    bytes: Vec<u8>,
+    room: usize,
+}
+
+impl Write for Bounded {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() > self.room - self.bytes.len() {
+            return Err(io::Error::other("the files of the action are too large"));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A tar archive of what is in `directory`, of at most `largest` bytes.
+fn pack(directory: &Path, largest: usize) -> io::Result<Bytes> {
+    let mut builder = Builder::new(Bounded {
+        bytes: Vec::new(),
+        room: largest,
+    });
+    builder.follow_symlinks(false);
+    builder.append_dir_all("", directory)?;
+    let mut archive = builder.into_inner()?;
+    archive.flush()?;
+    Ok(archive.bytes.into())
 }
 
 /// Runs a command in a container and waits for its exit code.
@@ -234,6 +280,20 @@ impl Environment {
         }
     }
 
+    /// A tar archive of what is in `directory`.
+    pub(super) async fn pack(&self, directory: &Path) -> io::Result<Bytes> {
+        match self {
+            Self::Host => {
+                let directory = directory.to_path_buf();
+                task::spawn_blocking(move || pack(&directory, LARGEST_CONTEXT)).await?
+            }
+            Self::Container(Container { engine, id, .. }) => engine
+                .read_directory(id, directory, LARGEST_CONTEXT)
+                .await
+                .map_err(failed),
+        }
+    }
+
     /// Writes a file that the runner fills.
     pub(super) async fn write(&self, path: &Path, content: &str) -> io::Result<()> {
         self.put(path, content, 0o644).await
@@ -348,6 +408,7 @@ impl Control {
             Self::Container { succeeded, .. } | Self::Action { succeeded, .. } => {
                 succeeded.await.map_err(io::Error::other)?
             }
+            Self::Build(succeeded) => succeeded.await.map_err(io::Error::other),
         }
     }
 
@@ -365,9 +426,35 @@ impl Control {
             Self::Action {
                 engine, container, ..
             } => engine.kill(container).await,
+            // The engine stops a build that nothing listens to.
+            Self::Build(build) => {
+                build.abort();
+                return;
+            }
         };
         if let Err(error) = stopped {
             warn!(error = %describe(&error), "cannot stop what the step runs");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env, fs as files, process};
+
+    use super::*;
+
+    #[test]
+    fn packs_no_more_than_it_may() {
+        let directory = env::temp_dir().join(format!("runner-pack-{}", process::id()));
+        files::create_dir_all(&directory).unwrap();
+        files::write(directory.join("file"), [1; 4096]).unwrap();
+
+        let whole = pack(&directory, 1 << 20).unwrap();
+        let cut = pack(&directory, 1024);
+
+        files::remove_dir_all(&directory).unwrap();
+        assert!(whole.len() > 4096);
+        assert!(cut.is_err());
     }
 }

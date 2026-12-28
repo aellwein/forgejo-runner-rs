@@ -7,6 +7,7 @@
 
 mod address;
 mod archive;
+mod build;
 mod http;
 mod output;
 mod spec;
@@ -24,6 +25,7 @@ use url::form_urlencoded;
 
 pub use self::{
     address::{Address, AddressError},
+    build::{Build, Building},
     spec::{Share, Spec},
     tls::{Tls, TlsError},
 };
@@ -49,6 +51,8 @@ pub enum EngineError {
     Answer(#[from] serde_json::Error),
     #[error("cannot pull the image: {0}")]
     Pull(String),
+    #[error("cannot build the image: {0}")]
+    Build(String),
     #[error("cannot pack or unpack a file")]
     Archive(#[from] io::Error),
     #[error("the answer of the container engine is too large")]

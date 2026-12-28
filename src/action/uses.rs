@@ -38,6 +38,12 @@ impl Image {
     }
 }
 
+/// Whether the relative `path` stays in the directory that it starts from.
+pub(super) fn is_inside(path: &str) -> bool {
+    path.split('/')
+        .all(|part| !matches!(part, "" | "." | "..") && !part.contains(char::is_control))
+}
+
 impl Uses {
     /// Reads `./path`, `docker://image` or a [`Reference`].
     #[must_use]
@@ -49,11 +55,7 @@ impl Uses {
             return Reference::parse(uses).map(Self::Repository);
         };
         let path = path.trim_end_matches('/');
-        let inside = path.is_empty()
-            || path
-                .split('/')
-                .all(|part| !matches!(part, "" | "." | "..") && !part.contains(char::is_control));
-        inside.then(|| Self::Local(path.to_owned()))
+        (path.is_empty() || is_inside(path)).then(|| Self::Local(path.to_owned()))
     }
 }
 

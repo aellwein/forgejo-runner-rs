@@ -1226,3 +1226,84 @@ async fn cancels_docker_actions_and_still_cleans_up_with_them() {
     assert_eq!(report.result(), TaskResult::Cancelled, "{:?}", report.lines);
     assert_eq!(report.log_of(1), ["cleaning"]);
 }
+
+/// An action whose image is built from its `Dockerfile`, with a file of the action in it.
+fn built_action(forge: &Forge, name: &str, instruction: &str) {
+    let manifest = r#"
+inputs:
+  who: { default: world }
+runs:
+  using: docker
+  image: Dockerfile
+  args: ['cat /data; echo "$INPUT_WHO"']
+"#;
+    let dockerfile = format!(
+        "FROM {ACTION_IMAGE}\nCOPY data /data\n{instruction}\nENTRYPOINT [\"/bin/sh\", \"-c\"]\n"
+    );
+    forge.repository(
+        name,
+        &[
+            ("action.yml", manifest),
+            ("Dockerfile", &dockerfile),
+            ("data", "built in\n"),
+        ],
+    );
+}
+
+async fn runs_a_built_action(name: &str, label: &str, image: &str) {
+    let Ok(socket) = env::var("FORGEJO_RUNNER_TEST_ENGINE") else {
+        return;
+    };
+    let forge = Forge::start(name, true, Duration::ZERO).await;
+    built_action(&forge, "tools/built", "RUN echo building-it");
+    let job = format!(
+        "    runs-on: {label}\n    steps:\n      - uses: tools/built@v1\n        with: {{ who: Forgejo }}\n"
+    );
+
+    let report = forge.run(name, &job, (image, &socket)).await;
+
+    assert_eq!(report.result(), TaskResult::Success, "{:?}", report.lines);
+    let log = report.log_of(0);
+    let expected = ["built in", "Forgejo"].map(str::to_owned);
+    assert!(log.ends_with(&expected), "{log:?}");
+}
+
+#[tokio::test]
+async fn builds_the_image_of_an_action_for_a_job_on_the_host() {
+    runs_a_built_action("built", "test", ACTION_IMAGE).await;
+}
+
+#[tokio::test]
+async fn builds_the_image_of_an_action_for_a_job_in_a_container() {
+    runs_a_built_action("built-boxed", "boxed", NODE_IMAGE).await;
+}
+
+#[tokio::test]
+async fn says_why_an_image_cannot_be_built() {
+    let Ok(socket) = env::var("FORGEJO_RUNNER_TEST_ENGINE") else {
+        return;
+    };
+    let forge = Forge::start("unbuilt", true, Duration::ZERO).await;
+    built_action(&forge, "tools/failing", "RUN exit 7");
+    built_action(&forge, "tools/slow", "RUN sleep 60");
+    let manifest = "runs: { using: docker, image: missing/Dockerfile }";
+    forge.repository("tools/empty", &[("action.yml", manifest)]);
+    let job = r"    runs-on: test
+    steps:
+      - uses: tools/failing@v1
+        continue-on-error: true
+      - uses: tools/empty@v1
+        continue-on-error: true
+      - uses: tools/slow@v1
+        timeout-minutes: 0
+        continue-on-error: true
+";
+
+    let report = forge.run("unbuilt", job, (ACTION_IMAGE, &socket)).await;
+
+    assert_eq!(report.result(), TaskResult::Success, "{:?}", report.lines);
+    assert_eq!(report.steps(), [TaskResult::Failure; 3]);
+    for text in ["cannot build the image", "missing/Dockerfile", "Timed out"] {
+        assert_logged(&report, text);
+    }
+}

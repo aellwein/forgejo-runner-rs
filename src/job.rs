@@ -138,6 +138,7 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         directories,
         engine: settings.engine.clone(),
         name,
+        images: format!("forgejo-runner-rs-{}", settings.runner),
     };
     let mut env = context::default_env(&github);
     env.extend(context::service_env(&github, &settings.server));
@@ -176,6 +177,8 @@ struct Place {
     engine: Engine,
     /// Starts the names of the containers of the job.
     name: String,
+    /// The repository of the images that the runner builds.
+    images: String,
 }
 
 async fn remove(environment: &Environment, root: &Path, task: i64) {

@@ -6,9 +6,9 @@
 A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner written in Rust, rewritten
 from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
-**Status:** it runs `run` steps, JavaScript, composite and prebuilt Docker actions on the host or in a
-container, with `if`, expressions and secrets. A job that needs anything else, such as a `Dockerfile` or
-a matrix, fails and says why.
+**Status:** it runs `run` steps and JavaScript, composite and Docker actions on the host or in a
+container, with `if`, expressions and secrets. A job that needs anything else, such as a matrix, fails
+and says why.
 
 ## Scope
 
@@ -87,14 +87,13 @@ The runner fetches over HTTP itself and needs no `git` for that.
 - Artifacts are stored by Forgejo: every step gets the URLs and the token of the job in the `ACTIONS_*`
   variables. `actions/upload-artifact` and `download-artifact` from version 4 on refuse servers other
   than GitHub; use `https://code.forgejo.org/forgejo/upload-artifact@v4` and `download-artifact@v4`.
-- [Docker actions](#docker-actions) need a container engine. Those built from a `Dockerfile` are not
-  supported yet.
+- [Docker actions](#docker-actions) need a container engine.
 
 ### Docker actions
 
 `uses: docker://image` runs a step in a container of that image, and so does an action whose
-`runs.image` is `docker://image`. This needs a [container engine](#container-engine), also for jobs on
-the host.
+`runs.image` is `docker://image` or the path of a `Dockerfile`. This needs a
+[container engine](#container-engine), also for jobs on the host.
 
 - `with.entrypoint` and `with.args` replace what the image or the action sets.
 - The container sees the directory of the job, with the workspace, at the same paths.
@@ -104,6 +103,9 @@ the host.
   does on the same machine, or in a sidecar that shares that directory.
 - The `PATH` of the job, and what steps add to it, does not reach the container.
 - Images of private registries need to be there already.
+- A `Dockerfile` is built from the directory of the action, of at most 256 MiB, and what the build says is
+  in the log of the step. The engine keeps the image as `forgejo-runner-rs-{runner}:a-{action}`, so that
+  building it again is quick. The runner does not remove it.
 
 ### Local actions
 
@@ -187,7 +189,7 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] JavaScript actions
 - [x] Composite actions
 - [x] Local actions and prebuilt Docker actions
-- [ ] Docker actions built from a `Dockerfile`
+- [x] Docker actions built from a `Dockerfile`
 - [x] Artifacts
 - [x] Cache
 - [ ] Matrix, service containers and reusable workflows
