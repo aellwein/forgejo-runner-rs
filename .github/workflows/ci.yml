@@ -128,3 +128,12 @@ jobs:
           # Without a configuration it must say so and stop.
           output=$("$binary" 2>&1) && exit 1
           echo "$output" | grep 'FORGEJO_INSTANCE_URL is not set'
+
+      # The release workflow builds this image from the same binary.
+      - name: Check that the image builds and starts
+        run: |
+          mkdir dist
+          cp "target/$TARGET/release/forgejo-runner" LICENSE NOTICE dist/
+          docker build --file Dockerfile --tag forgejo-runner-rs:ci dist
+          output=$(docker run --rm forgejo-runner-rs:ci 2>&1) && exit 1
+          echo "$output" | grep 'FORGEJO_INSTANCE_URL is not set'
