@@ -10,8 +10,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use forgejo_runner::{
-    cache::Cache, client::Client, config::Config, engine::Engine, init, job::Settings,
-    label::Backend, poll::Poller, proto::runner::DeclareRequest,
+    cache::Cache, client::Client, config::Config, init, job::Settings, label::Backend,
+    poll::Poller, proto::runner::DeclareRequest,
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -78,9 +78,14 @@ async fn serve() -> Result<()> {
         .labels
         .iter()
         .any(|label| matches!(label.backend, Backend::Container { .. }));
-    if needs_engine && let Err(error) = Engine::new(&config.engine).ping().await {
+    if needs_engine && let Err(error) = config.engine.ping().await {
         // It may come up later, and jobs on the host do not need it.
         warn!(error = %error, "the container engine is not there");
+    }
+    if config.engine.is_exposed() {
+        warn!(
+            "the container engine is reached without TLS, so that anything on this machine can use it"
+        );
     }
     let cache = Cache::optional(config.cache.as_ref(), needs_engine).await;
     let settings = Settings {

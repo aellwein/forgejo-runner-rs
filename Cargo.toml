@@ -21,13 +21,16 @@ prost = "=0.14.6"
 prost-types = "=0.14.6"
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "system-proxy"] }
 rustix = { version = "=1.1.7", default-features = false, features = ["std", "process"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["std", "tls12"] }
 rustls-graviola = "=0.4.6"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde-saphyr = "=3.2.0"
 serde_json = "=1.0.157"
+shlex = "=2.0.1"
 tar = { version = "=0.4.47", default-features = false }
 thiserror = "=2.0.27"
 tokio = { version = "=1.55.1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "process", "io-util", "fs", "net"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["tls12"] }
 tracing = "=0.1.45"
 tracing-subscriber = { version = "=0.3.24", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 url = "=2.5.9"

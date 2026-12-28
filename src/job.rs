@@ -7,6 +7,7 @@
 mod actions;
 mod composite;
 mod directories;
+mod docker;
 mod environment;
 mod files;
 mod outputs;
@@ -61,7 +62,7 @@ pub struct Settings {
     /// How often the log and the state of a running task are sent.
     pub report_interval: Duration,
     /// The socket of the container engine.
-    pub engine: PathBuf,
+    pub engine: Engine,
     /// Tells the containers of this runner from those of others that share the engine.
     pub runner: Uuid,
 }
@@ -106,19 +107,19 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         report_interval: settings.report_interval,
     };
     let containerised = matches!(backend, Backend::Container { .. });
+    // Names the containers of the job, of which a runner that was killed may have left some.
+    let name = format!("forgejo-runner-rs-{}-task-{}", settings.runner, task.id);
     let (environment, root) = match backend {
         Backend::Host => (
             Environment::Host,
             settings.work_dir.join(task.id.to_string()),
         ),
         Backend::Container { image, platform } => {
-            let name = format!("forgejo-runner-rs-{}-task-{}", settings.runner, task.id);
+            let root = PathBuf::from(format!("/tmp/forgejo-runner/{}", task.id));
             let platform = platform.as_deref();
-            match start_container(settings, limits, &name, &image, platform, reporter).await {
-                Ok(container) => (
-                    Environment::Container(container),
-                    PathBuf::from(format!("/tmp/forgejo-runner/{}", task.id)),
-                ),
+            match start_container(settings, limits, &name, &root, &image, platform, reporter).await
+            {
+                Ok(container) => (Environment::Container(container), root),
                 Err(outcome) => return outcome,
             }
         }
@@ -135,6 +136,8 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
     let place = Place {
         environment,
         directories,
+        engine: settings.engine.clone(),
+        name,
     };
     let mut env = context::default_env(&github);
     env.extend(context::service_env(&github, &settings.server));
@@ -169,6 +172,10 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
 struct Place {
     environment: Environment,
     directories: Directories,
+    /// Runs the containers of actions.
+    engine: Engine,
+    /// Starts the names of the containers of the job.
+    name: String,
 }
 
 async fn remove(environment: &Environment, root: &Path, task: i64) {
@@ -210,13 +217,14 @@ async fn start_container(
     settings: &Settings,
     limits: Limits,
     name: &str,
+    root: &Path,
     image: &str,
     platform: Option<&str>,
     reporter: &mut Reporter<'_>,
 ) -> Result<Container, Outcome> {
     reporter.log(format!("Starting a container from {image}"));
-    let engine = Engine::new(&settings.engine);
-    let start = Container::start(engine.clone(), name, image, platform);
+    let engine = settings.engine.clone();
+    let start = Container::start(engine.clone(), name, root, image, platform);
     let outcome = match meanwhile(start, limits, "starting the container", reporter).await {
         Ok(Ok(container)) => return Ok(container),
         Ok(Err(error)) => {

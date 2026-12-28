@@ -14,11 +14,15 @@ use std::{
     time::Duration,
 };
 
-use forgejo_runner::engine::{Command, Engine, EngineError, Exec};
+use forgejo_runner::engine::{Address, Command, Engine, EngineError, Exec, Share, Spec};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixListener,
     time,
+};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{method, path},
 };
 
 const IMAGE: &str =
@@ -26,7 +30,20 @@ const IMAGE: &str =
 
 fn engine() -> Option<Engine> {
     let socket = env::var_os("FORGEJO_RUNNER_TEST_ENGINE")?;
-    Some(Engine::new(&PathBuf::from(socket)))
+    Some(Engine::new(socket.to_str()?.parse::<Address>().unwrap()))
+}
+
+/// A container that runs `entrypoint` and shares nothing that matters.
+fn spec<'a>(image: &'a str, entrypoint: &'a [String]) -> Spec<'a> {
+    static NO_ENV: BTreeMap<String, String> = BTreeMap::new();
+    Spec {
+        image,
+        entrypoint: Some(entrypoint),
+        arguments: &[],
+        env: &NO_ENV,
+        directory: None,
+        share: Share::Volume("/shared"),
+    }
 }
 
 async fn run(engine: &Engine, container: &str, script: &str) -> (Vec<String>, i64) {
@@ -36,6 +53,7 @@ async fn run(engine: &Engine, container: &str, script: &str) -> (Vec<String>, i6
         arguments: &arguments,
         env: &env,
         directory: Some("/tmp"),
+        user: None,
     };
     let Exec { id, mut output } = engine.exec(container, &command).await.unwrap();
     let mut lines = Vec::new();
@@ -62,7 +80,11 @@ async fn runs_commands_and_moves_files() {
 
     let name = format!("forgejo-runner-test-{}", process::id());
     engine.remove(&name).await.unwrap();
-    let id = engine.create(&name, IMAGE, None).await.unwrap();
+    let wait = ["/bin/sh", "-c", "trap 'exit 0' TERM; sleep 600 & wait $!"].map(str::to_owned);
+    let id = engine
+        .create(&name, &spec(IMAGE, &wait), None)
+        .await
+        .unwrap();
     engine.start(&id).await.unwrap();
 
     let script = "echo \"$GREETING\"; pwd; echo oops >&2; printf last; exit 3";
@@ -116,7 +138,7 @@ async fn tells_what_is_wrong() {
 
 #[tokio::test]
 async fn says_when_there_is_no_engine() {
-    let engine = Engine::new(Path::new("/nonexistent/engine.sock"));
+    let engine = Engine::new(Address::Unix("/nonexistent/engine.sock".into()));
     assert!(matches!(
         engine.ping().await,
         Err(EngineError::Connect { .. })
@@ -156,7 +178,7 @@ async fn reports_the_error_of_a_pull() {
     let answer = "{\"status\":\"Pulling\"}\n\n{\"error\":\"no such image\"}\n";
     let mut fake = fake_engine("pull", "200 OK", answer);
 
-    let error = Engine::new(&fake.socket)
+    let error = Engine::new(Address::Unix(fake.socket.clone()))
         .pull("registry/image:1", Some("linux/arm64"))
         .await
         .unwrap_err();
@@ -174,12 +196,12 @@ async fn reports_the_error_of_a_pull() {
 #[tokio::test]
 async fn passes_on_an_error_that_is_not_json() {
     let fake = fake_engine("refused", "500 Internal Server Error", "it broke\n");
-    let engine = Engine::new(&fake.socket);
+    let engine = Engine::new(Address::Unix(fake.socket.clone()));
 
     for error in [
         engine.ping().await.unwrap_err(),
         engine
-            .create("name", "image", Some("linux/arm64"))
+            .create("name", &spec("image", &[]), Some("linux/arm64"))
             .await
             .unwrap_err(),
     ] {
@@ -192,7 +214,10 @@ async fn refuses_an_answer_that_is_too_large() {
     let body = Box::leak("a".repeat(2 * 1024 * 1024).into_boxed_str());
     let fake = fake_engine("large", "200 OK", body);
 
-    let error = Engine::new(&fake.socket).ping().await.unwrap_err();
+    let error = Engine::new(Address::Unix(fake.socket.clone()))
+        .ping()
+        .await
+        .unwrap_err();
 
     assert!(matches!(error, EngineError::TooLarge), "{error}");
 }
@@ -204,11 +229,12 @@ async fn gives_up_on_an_engine_that_stays_silent() {
     let _ = std::fs::remove_file(&socket);
     // Connections are accepted by the system, and nobody reads them.
     let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let engine = Engine::new(&socket);
+    let engine = Engine::new(Address::Unix(socket.clone()));
     let command = Command {
         arguments: &[],
         env: &BTreeMap::new(),
         directory: None,
+        user: None,
     };
 
     let ping = engine.ping().await.unwrap_err();
@@ -218,7 +244,9 @@ async fn gives_up_on_an_engine_that_stays_silent() {
         .await
         .unwrap_err();
 
-    for error in [ping, exec, write] {
+    let logs = engine.logs("id").await.map(drop).unwrap_err();
+
+    for error in [ping, exec, write, logs] {
         assert!(matches!(error, EngineError::Timeout), "{error}");
     }
 }
@@ -245,9 +273,60 @@ async fn gives_up_when_a_command_does_not_start() {
         arguments: &[],
         env: &BTreeMap::new(),
         directory: None,
+        user: None,
     };
 
-    let error = Engine::new(&socket).exec("id", &command).await.map(drop);
+    let error = Engine::new(Address::Unix(socket.clone()))
+        .exec("id", &command)
+        .await
+        .map(drop);
 
     assert!(matches!(error, Err(EngineError::Timeout)));
+}
+
+#[tokio::test]
+async fn follows_a_container_and_ends_it() {
+    let Some(engine) = engine() else {
+        return;
+    };
+    engine.pull(IMAGE, None).await.unwrap();
+    let name = format!("forgejo-runner-test-followed-{}", process::id());
+    engine.remove(&name).await.unwrap();
+    let script = ["/bin/sh", "-c", "echo started; sleep 600"].map(str::to_owned);
+    let id = engine
+        .create(&name, &spec(IMAGE, &script), None)
+        .await
+        .unwrap();
+    engine.start(&id).await.unwrap();
+    let mut output = engine.logs(&id).await.unwrap();
+    assert_eq!(output.recv().await.as_deref(), Some("started"));
+
+    engine.kill(&id).await.unwrap();
+
+    assert_ne!(engine.wait(&id).await.unwrap(), 0);
+    assert_eq!(output.recv().await, None);
+    engine.remove(&id).await.unwrap();
+    assert!(engine.kill(&id).await.is_err());
+    assert!(engine.wait(&id).await.is_err());
+}
+
+#[tokio::test]
+async fn speaks_to_an_engine_over_tcp() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1.41/_ping"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let address = server.uri().replace("http://", "tcp://");
+
+    let engine = Engine::new(address.parse().unwrap());
+
+    engine.ping().await.unwrap();
+    let gone = Engine::new("tcp://127.0.0.1:1".parse().unwrap());
+    assert!(matches!(
+        gone.ping().await,
+        Err(EngineError::Connect { .. })
+    ));
 }

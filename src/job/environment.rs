@@ -18,7 +18,7 @@ use tracing::warn;
 
 use crate::{
     commands,
-    engine::{Command, Engine, EngineError, Exec},
+    engine::{Command, Engine, EngineError, Exec, Image, Share, Spec},
     process::{Process, Program},
     workflow::{Env, Shell},
 };
@@ -55,6 +55,12 @@ pub(super) enum Control {
         engine: Engine,
         container: String,
     },
+    /// The container of an action, which ends with what runs in it.
+    Action {
+        succeeded: oneshot::Receiver<io::Result<bool>>,
+        engine: Engine,
+        container: String,
+    },
 }
 
 /// The message of an error and of what caused it.
@@ -76,6 +82,7 @@ async fn run(engine: &Engine, container: &str, arguments: &[&str]) -> Result<i64
         arguments: &arguments,
         env: &BTreeMap::new(),
         directory: None,
+        user: None,
     };
     let Exec { id, mut output } = engine.exec(container, &command).await?;
     while output.recv().await.is_some() {}
@@ -92,20 +99,33 @@ async fn wait_for(engine: &Engine, exec: &str) -> Result<i64, EngineError> {
 }
 
 impl Container {
-    /// Starts the container `name` from `image`, which is pulled if the engine lacks it.
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The image, pulled if the engine lacks it.
+    pub(super) async fn image(
+        engine: &Engine,
+        image: &str,
+        platform: Option<&str>,
+    ) -> Result<Image, EngineError> {
+        if let Some(known) = engine.image(image).await? {
+            return Ok(known);
+        }
+        engine.pull(image, platform).await?;
+        Ok(engine.image(image).await?.unwrap_or_default())
+    }
+
+    /// Starts the container `name` from `image`. The directory of the job, `root`, is a volume in
+    /// it, which the containers of actions share.
     pub(super) async fn start(
         engine: Engine,
         name: &str,
+        root: &Path,
         image: &str,
         platform: Option<&str>,
     ) -> Result<Self, EngineError> {
-        let known = match engine.image(image).await? {
-            Some(known) => known,
-            None => {
-                engine.pull(image, platform).await?;
-                engine.image(image).await?.unwrap_or_default()
-            }
-        };
+        let known = Self::image(&engine, image, platform).await?;
         let path = known
             .env
             .iter()
@@ -114,8 +134,34 @@ impl Container {
             .to_owned();
         // A runner that was killed may have left it.
         engine.remove(name).await?;
-        let id = engine.create(name, image, platform).await?;
+        // Ends at once when the container is stopped.
+        let wait = "trap 'exit 0' TERM; while :; do sleep 86400 & wait $!; done";
+        let entrypoint = ["/bin/sh", "-c", wait].map(str::to_owned);
+        let root = root.display().to_string();
+        let spec = Spec {
+            image,
+            entrypoint: Some(&entrypoint),
+            arguments: &[],
+            env: &BTreeMap::new(),
+            directory: None,
+            share: Share::Volume(&root),
+        };
+        let id = engine.create(name, &spec, platform).await?;
         engine.start(&id).await?;
+        // A new volume belongs to `root`, and the image may run as another user.
+        let open = ["chmod", "1777", &root].map(str::to_owned);
+        let command = Command {
+            arguments: &open,
+            env: &BTreeMap::new(),
+            directory: None,
+            user: Some("0"),
+        };
+        let Exec {
+            id: opened,
+            mut output,
+        } = engine.exec(&id, &command).await?;
+        while output.recv().await.is_some() {}
+        wait_for(&engine, &opened).await?;
         let has_bash = run(&engine, &id, &["/bin/sh", "-c", "command -v bash"]).await? == 0;
         Ok(Self {
             engine,
@@ -271,6 +317,7 @@ impl Container {
             arguments: &arguments,
             env,
             directory: Some(&directory),
+            user: None,
         };
         let Exec { id, output } = self.engine.exec(&self.id, &command).await.map_err(failed)?;
 
@@ -298,22 +345,29 @@ impl Control {
     pub(super) async fn wait(&mut self) -> io::Result<bool> {
         match self {
             Self::Host(process) => Ok(process.wait().await?.success()),
-            Self::Container { succeeded, .. } => succeeded.await.map_err(io::Error::other)?,
+            Self::Container { succeeded, .. } | Self::Action { succeeded, .. } => {
+                succeeded.await.map_err(io::Error::other)?
+            }
         }
     }
 
     pub(super) async fn stop(&mut self) {
-        match self {
-            Self::Host(process) => process.stop().await,
+        let stopped = match self {
+            Self::Host(process) => {
+                process.stop().await;
+                return;
+            }
             // The API cannot end a single command. A restart ends all of them and keeps the
             // files, so that steps can still clean up.
             Self::Container {
                 engine, container, ..
-            } => {
-                if let Err(error) = engine.restart(container).await {
-                    warn!(error = %describe(&error), "cannot restart the container");
-                }
-            }
+            } => engine.restart(container).await,
+            Self::Action {
+                engine, container, ..
+            } => engine.kill(container).await,
+        };
+        if let Err(error) = stopped {
+            warn!(error = %describe(&error), "cannot stop what the step runs");
         }
     }
 }

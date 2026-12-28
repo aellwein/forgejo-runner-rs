@@ -32,6 +32,8 @@ pub enum ExpressionError {
     Function(String),
     #[error("wrong arguments for `{0}`")]
     Arguments(String),
+    #[error("unclosed quote in {0:?}")]
+    Quote(String),
 }
 
 /// What `success()`, `failure()` and `cancelled()` ask about.

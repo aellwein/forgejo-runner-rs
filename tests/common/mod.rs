@@ -118,7 +118,7 @@ pub async fn run_task(
     })
     .unwrap();
     // Without an engine nothing runs in a container, so nothing needs the network.
-    let containers = Path::new(socket).exists();
+    let containers = socket.starts_with("tcp://") || Path::new(socket).exists();
     let cache = Cache::optional(config.cache.as_ref(), containers).await;
     let settings = Settings {
         cache,

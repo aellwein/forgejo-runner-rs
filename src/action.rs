@@ -17,9 +17,9 @@ use thiserror::Error;
 
 pub use self::{
     git::Credentials,
-    manifest::{Composite, Input, Manifest, ManifestError, Node, Runs},
+    manifest::{Composite, Container, Input, Manifest, ManifestError, Node, Runs},
     reference::{Reference, same_server},
-    uses::Uses,
+    uses::{Image, Uses},
 };
 
 /// An action as it was fetched.

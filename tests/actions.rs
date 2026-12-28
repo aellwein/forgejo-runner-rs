@@ -17,7 +17,10 @@ use std::{
 };
 
 use common::{Report, run_task};
-use forgejo_runner::proto::runner::{Result as TaskResult, Task};
+use forgejo_runner::{
+    engine::Engine,
+    proto::runner::{Result as TaskResult, Task},
+};
 use prost_types::{Struct, Value, value::Kind};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -360,7 +363,7 @@ async fn fetches_a_commit_and_follows_the_conditions_of_an_action() {
 async fn says_why_it_cannot_use_an_action() {
     let forge = Forge::start("cannot", false, Duration::ZERO).await;
     forge.repository("tools/empty", &[("README", "nothing")]);
-    forge.repository("tools/docker", &[("action.yml", "runs: { using: docker }")]);
+    forge.repository("tools/docker", &[("action.yml", "runs: { using: go }")]);
 
     let broken = forge.repository("tools/binary", &[("README", "nothing")]);
     fs::write(broken.join("action.yml"), [0xff, 0xfe]).unwrap();
@@ -371,11 +374,7 @@ async fn says_why_it_cannot_use_an_action() {
         ("ref", "tools/empty@v2", "no tag, branch or commit \"v2\""),
         ("text", "tools/binary@main", "cannot read the repository"),
         ("manifest", "tools/empty@v1", "it has no `action.yml`"),
-        (
-            "kind",
-            "tools/docker@v1",
-            "\"docker\" are not supported yet",
-        ),
+        ("kind", "tools/docker@v1", "\"go\" are not supported yet"),
     ] {
         let job = format!("    runs-on: test\n    steps: [{{ uses: {uses} }}]\n");
         let report = forge.run(name, &job, NO_ENGINE).await;
@@ -935,7 +934,7 @@ async fn tells_why_an_action_in_the_workspace_cannot_run() {
     steps:
       - run: |
           mkdir broken self folder folder/action.yml
-          echo 'runs: { using: docker, image: x }' > broken/action.yml
+          echo 'runs: { using: go }' > broken/action.yml
           echo 'runs: { using: composite, steps: [{ uses: ./self }] }' > self/action.yml
       - uses: ./missing
         continue-on-error: true
@@ -952,7 +951,7 @@ async fn tells_why_an_action_in_the_workspace_cannot_run() {
     assert_eq!(report.result(), TaskResult::Failure);
     for line in [
         "Cannot use the action ./missing: there is no `action.yml`; was the repository checked out?.",
-        "Cannot use the action ./broken: actions that run with \"docker\" are not supported yet.",
+        "Cannot use the action ./broken: actions that run with \"go\" are not supported yet.",
         "Cannot use the action ./folder: not a file of at most 1 MiB.",
         "Cannot use the action ./self: actions are nested more than 10 deep.",
     ] {
@@ -1016,4 +1015,214 @@ async fn skips_an_action_in_the_workspace_if_what_it_uses_fails_to_set_up() {
     assert_eq!(report.result(), TaskResult::Failure);
     assert_eq!(report.steps()[1], TaskResult::Skipped, "{:?}", report.lines);
     assert_logged(&report, "Pre tools/fragile@v1");
+}
+
+/// The image of the Docker actions under test, which has no `bash` and no `node`.
+const ACTION_IMAGE: &str =
+    "alpine@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2";
+
+/// Pulls the image before a job whose time is short, which a new machine would else spend on it.
+async fn pull_action_image(socket: &str) {
+    let engine = Engine::new(socket.parse().unwrap());
+    if engine.image(ACTION_IMAGE).await.unwrap().is_none() {
+        engine.pull(ACTION_IMAGE, None).await.unwrap();
+    }
+}
+
+/// A Docker action with a program for each phase.
+fn docker_action(forge: &Forge) {
+    let manifest = format!(
+        r#"
+inputs:
+  who: {{ default: world }}
+outputs: {{}}
+runs:
+  using: docker
+  image: docker://{ACTION_IMAGE}
+  pre-entrypoint: /bin/true
+  entrypoint: /bin/sh
+  args: [-c, 'echo "$GREETING $INPUT_WHO"; cat "$GITHUB_ACTION_PATH/data"; echo "said=${{{{ inputs.who }}}}" >> "$GITHUB_OUTPUT"']
+  env: {{ GREETING: 'hello ${{{{ inputs.who }}}}' }}
+  post-entrypoint: /bin/true
+"#
+    );
+    forge.repository(
+        "tools/boxed",
+        &[("action.yml", &manifest), ("data", "of the action\n")],
+    );
+}
+
+/// Steps in containers of images, which share the workspace with the other steps.
+fn docker_job(label: &str) -> String {
+    format!(
+        r#"    runs-on: {label}
+    env: {{ FROM_JOB: here }}
+    steps:
+      - run: echo from-a-step > file
+      - uses: docker://{ACTION_IMAGE}
+        id: image
+        with:
+          entrypoint: /bin/sh
+          args: -c 'cat file; echo "$FROM_JOB $INPUT_ENTRYPOINT"; echo from-the-image > back; echo "n=1" >> "$GITHUB_OUTPUT"'
+      - id: action
+        uses: tools/boxed@v1
+        with: {{ who: Forgejo }}
+      - run: cat back; echo "${{{{ steps.image.outputs.n }}}} ${{{{ steps.action.outputs.said }}}}"
+"#
+    )
+}
+
+fn assert_docker_ran(report: &Report) {
+    assert_eq!(report.result(), TaskResult::Success, "{:?}", report.lines);
+    assert_eq!(report.log_of(1), ["from-a-step", "here /bin/sh"]);
+    assert_eq!(report.log_of(2), ["hello Forgejo Forgejo", "of the action"]);
+    assert_eq!(report.log_of(3), ["from-the-image", "1 Forgejo"]);
+    for line in ["Pre tools/boxed@v1", "Post tools/boxed@v1"] {
+        assert!(report.lines.iter().any(|l| l == line), "{:?}", report.lines);
+    }
+}
+
+/// Needs a container engine that sees the files of the tests.
+#[tokio::test]
+async fn runs_docker_actions_for_a_job_on_the_host() {
+    let Ok(socket) = env::var("FORGEJO_RUNNER_TEST_ENGINE") else {
+        return;
+    };
+    let forge = Forge::start("docker", true, Duration::ZERO).await;
+    docker_action(&forge);
+
+    let report = forge
+        .run("docker", &docker_job("test"), (ACTION_IMAGE, &socket))
+        .await;
+
+    assert_docker_ran(&report);
+}
+
+#[tokio::test]
+async fn runs_docker_actions_for_a_job_in_a_container() {
+    let Ok(socket) = env::var("FORGEJO_RUNNER_TEST_ENGINE") else {
+        return;
+    };
+    let forge = Forge::start("docker-boxed", true, Duration::ZERO).await;
+    docker_action(&forge);
+
+    let report = forge
+        .run("docker-boxed", &docker_job("boxed"), (NODE_IMAGE, &socket))
+        .await;
+
+    assert_docker_ran(&report);
+}
+
+#[tokio::test]
+async fn says_how_a_docker_action_failed() {
+    let Ok(socket) = env::var("FORGEJO_RUNNER_TEST_ENGINE") else {
+        return;
+    };
+    let forge = Forge::start("docker-broken", true, Duration::ZERO).await;
+    let manifest = format!(
+        "runs: {{ using: docker, image: 'docker://{ACTION_IMAGE}', args: ['${{{{ hashFiles() }}}}'] }}"
+    );
+    forge.repository("tools/unknown", &[("action.yml", &manifest)]);
+    let job = format!(
+        r#"    runs-on: test
+    steps:
+      - uses: docker://{ACTION_IMAGE}
+        with: {{ args: sh -c "exit 3" }}
+        continue-on-error: true
+      - uses: docker://{ACTION_IMAGE}
+        with: {{ args: "'open" }}
+        continue-on-error: true
+      - uses: docker://localhost:1/none:1
+        continue-on-error: true
+      - uses: tools/unknown@v1
+        continue-on-error: true
+      - uses: docker://{ACTION_IMAGE}
+        with: {{ args: sleep 60 }}
+        timeout-minutes: 0
+"#
+    );
+
+    let report = forge
+        .run("docker-broken", &job, (ACTION_IMAGE, &socket))
+        .await;
+
+    assert_eq!(report.result(), TaskResult::Failure, "{:?}", report.lines);
+    assert_eq!(report.steps(), [TaskResult::Failure; 5]);
+    assert_logged(&report, "unclosed quote");
+    assert_logged(&report, "`hashFiles` is not supported yet");
+    assert_logged(&report, "localhost:1/none:1");
+    assert_logged(&report, "Timed out");
+}
+
+#[tokio::test]
+async fn needs_an_engine_for_a_docker_action() {
+    let forge = Forge::start("docker-none", true, Duration::ZERO).await;
+    let job = format!("    runs-on: test\n    steps: [{{ uses: 'docker://{ACTION_IMAGE}' }}]\n");
+
+    let report = forge.run("docker-none", &job, NO_ENGINE).await;
+
+    assert_eq!(report.result(), TaskResult::Failure);
+    assert_logged(&report, "cannot connect to the container engine at unix://");
+}
+
+#[tokio::test]
+async fn ends_the_container_of_an_action_when_the_time_of_the_job_is_up() {
+    let Ok(socket) = env::var("FORGEJO_RUNNER_TEST_ENGINE") else {
+        return;
+    };
+    let forge = Forge::start("docker-long", true, Duration::ZERO).await;
+    pull_action_image(&socket).await;
+    let job = format!(
+        r#"    runs-on: test
+    steps:
+      - uses: docker://{ACTION_IMAGE}
+        with: {{ args: sh -c "echo started; exec sleep 60" }}
+      - uses: docker://{ACTION_IMAGE}
+        if: always()
+        with: {{ args: echo cleaning }}
+"#
+    );
+
+    let report = run_with(
+        "docker-long",
+        &job,
+        &forge.server.uri(),
+        Duration::from_secs(15),
+        (ACTION_IMAGE, &socket),
+    )
+    .await;
+
+    assert_eq!(report.result(), TaskResult::Failure, "{:?}", report.lines);
+    assert_eq!(report.log_of(0)[0], "started");
+    assert_eq!(report.log_of(1), ["cleaning"]);
+}
+
+#[tokio::test]
+async fn cancels_docker_actions_and_still_cleans_up_with_them() {
+    let Ok(socket) = env::var("FORGEJO_RUNNER_TEST_ENGINE") else {
+        return;
+    };
+    let job = format!(
+        r"    runs-on: test
+    steps:
+      - uses: docker://{ACTION_IMAGE}
+        with: {{ args: sleep 60 }}
+      - uses: docker://{ACTION_IMAGE}
+        if: always()
+        with: {{ args: echo cleaning }}
+"
+    );
+
+    let report = run_task(
+        "docker-cancel",
+        &job,
+        Duration::from_secs(60),
+        TaskResult::Cancelled,
+        Task::default(),
+        (ACTION_IMAGE, &socket),
+    )
+    .await;
+
+    assert_eq!(report.result(), TaskResult::Cancelled, "{:?}", report.lines);
+    assert_eq!(report.log_of(1), ["cleaning"]);
 }

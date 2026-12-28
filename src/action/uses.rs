@@ -14,12 +14,37 @@ pub enum Uses {
     Repository(Reference),
     /// An action in the workspace, as a path in it. It is empty for the workspace itself.
     Local(String),
+    /// A container image, which is run as it is.
+    Image(Image),
+}
+
+/// The name of a container image, safe to put into a request to the engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image(String);
+
+impl Image {
+    /// Reads `docker://name`.
+    #[must_use]
+    pub fn parse(uses: &str) -> Option<Self> {
+        let name = uses.strip_prefix("docker://")?;
+        let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:@+".contains(c);
+        (!name.is_empty() && name.chars().all(plain) && !name.contains(".."))
+            .then(|| Self(name.to_owned()))
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.0
+    }
 }
 
 impl Uses {
-    /// Reads `./path` or a [`Reference`].
+    /// Reads `./path`, `docker://image` or a [`Reference`].
     #[must_use]
     pub fn parse(uses: &str) -> Option<Self> {
+        if uses.starts_with("docker://") {
+            return Image::parse(uses).map(Self::Image);
+        }
         let Some(path) = uses.strip_prefix("./") else {
             return Reference::parse(uses).map(Self::Repository);
         };
@@ -37,6 +62,7 @@ impl Display for Uses {
         match self {
             Self::Repository(reference) => reference.fmt(f),
             Self::Local(path) => write!(f, "./{path}"),
+            Self::Image(image) => write!(f, "docker://{}", image.name()),
         }
     }
 }
@@ -57,6 +83,27 @@ mod tests {
             assert_eq!(read.to_string(), format!("./{path}"));
         }
         for uses in ["./..", "./a/../b", "./a//b", "./a/./b", "./a\nb", "../a"] {
+            assert_eq!(Uses::parse(uses), None, "{uses}");
+        }
+    }
+
+    #[test]
+    fn reads_images() {
+        for uses in [
+            "docker://alpine",
+            "docker://registry.example:5000/a/b:1.0",
+            "docker://alpine@sha256:abc",
+        ] {
+            let read = Uses::parse(uses).unwrap();
+            assert!(matches!(read, Uses::Image(_)), "{uses}");
+            assert_eq!(read.to_string(), uses);
+        }
+        for uses in [
+            "docker://",
+            "docker://a b",
+            "docker://a/../b",
+            "docker://a?b=c",
+        ] {
             assert_eq!(Uses::parse(uses), None, "{uses}");
         }
     }

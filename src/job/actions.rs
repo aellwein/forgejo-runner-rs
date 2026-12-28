@@ -6,7 +6,7 @@
 //! and those in the workspace when their step is about to run.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt::Display,
     fs::{self, DirBuilder},
     io,
@@ -23,7 +23,9 @@ use tokio::task;
 use tracing::warn;
 
 use crate::{
-    action::{self, Action, ActionError, Credentials, Manifest, Reference, Runs, Uses},
+    action::{
+        self, Action, ActionError, Container, Credentials, Image, Manifest, Reference, Runs, Uses,
+    },
     job::{directories::Directories, environment::Environment, environment::describe},
     workflow::{Run, Step},
 };
@@ -47,6 +49,7 @@ impl Used {
     pub(super) fn has_pre(&self) -> bool {
         match &self.manifest.runs {
             Runs::Node(node) => node.pre.is_some(),
+            Runs::Container(container) => container.pre.is_some(),
             Runs::Composite(_) => self.steps.iter().flatten().any(|used| used.has_pre()),
         }
     }
@@ -56,6 +59,7 @@ impl Used {
     pub(super) fn has_post(&self) -> bool {
         match &self.manifest.runs {
             Runs::Node(node) => node.post.is_some(),
+            Runs::Container(container) => container.post.is_some(),
             Runs::Composite(composite) => {
                 composite.steps.iter().zip(&self.steps).any(|(step, used)| {
                     used.as_ref().map_or_else(
@@ -129,10 +133,37 @@ impl<'a> Bring<'a> {
                     let action = Box::pin(self.repository(reference, &id, depth)).await?;
                     Some(Arc::new(action))
                 }
+                Run::Action {
+                    uses: Uses::Image(image),
+                    ..
+                } => Some(Arc::new(self.image(image))),
                 Run::Script { .. } | Run::Action { .. } => None,
             });
         }
         Ok(used)
+    }
+
+    /// The action of a step that names an image, which needs nothing to be fetched.
+    fn image(&self, image: &Image) -> Used {
+        let container = Container {
+            image: image.clone(),
+            entrypoint: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            pre: None,
+            pre_if: None,
+            post: None,
+            post_if: None,
+        };
+        Used {
+            uses: Uses::Image(image.clone()),
+            manifest: Manifest {
+                inputs: BTreeMap::new(),
+                runs: Runs::Container(container),
+            },
+            directory: self.directories.workspace(),
+            steps: Vec::new(),
+        }
     }
 
     /// Reads the action in the directory `path` of the workspace, for the step `id`.
@@ -181,7 +212,7 @@ impl<'a> Bring<'a> {
         depth: usize,
     ) -> Result<Vec<Option<Arc<Used>>>, String> {
         match &manifest.runs {
-            Runs::Node(_) => Ok(Vec::new()),
+            Runs::Node(_) | Runs::Container(_) => Ok(Vec::new()),
             Runs::Composite(composite) => {
                 self.steps(&composite.steps, &format!("{id}-"), depth + 1)
                     .await

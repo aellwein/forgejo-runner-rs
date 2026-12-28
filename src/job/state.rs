@@ -9,7 +9,7 @@ use std::mem;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    action::{Composite, Runs, Uses},
+    action::{Composite, Container, Runs, Uses},
     expression::{ExpressionError, Scope, Status},
     job::{actions::Used, files::Written, program::Code},
     report::{Outcome, Reporter},
@@ -128,6 +128,53 @@ fn result_name(outcome: Outcome) -> &'static str {
     }
 }
 
+/// Splits `args` of a step into words, as a shell would.
+fn split(line: &str) -> Result<Vec<String>, ExpressionError> {
+    shlex::split(line).ok_or_else(|| ExpressionError::Quote(line.to_owned()))
+}
+
+/// What a step runs in the container of its action. It is asked only for the phases for which the
+/// action has something.
+fn container_code(
+    container: &Container,
+    phase: Phase,
+    inputs: &Env,
+    env: &mut Env,
+    scope: &Scope<'_>,
+) -> Result<Code, ExpressionError> {
+    // The expressions of the action see its inputs.
+    let mut contexts = scope.contexts.clone();
+    contexts.insert("inputs".to_owned(), json!(inputs));
+    let scope = Scope {
+        contexts: &contexts,
+        status: scope.status,
+    };
+    for (name, value) in &container.env {
+        env.insert(name.clone(), scope.interpolate(value)?);
+    }
+    let given = |name: &str| inputs.get(name).filter(|value| !value.is_empty());
+    let entrypoint = match phase {
+        Phase::Pre => container.pre.clone(),
+        Phase::Main => given("entrypoint")
+            .or(container.entrypoint.as_ref())
+            .cloned(),
+        Phase::Post => container.post.clone(),
+    };
+    let arguments = match given("args") {
+        Some(line) => split(line)?,
+        None => container
+            .args
+            .iter()
+            .map(|argument| scope.interpolate(argument))
+            .collect::<Result<_, _>>()?,
+    };
+    Ok(Code::Container {
+        image: container.image.name().to_owned(),
+        entrypoint,
+        arguments,
+    })
+}
+
 /// What the status functions say in a job that stands at `outcome`.
 fn status_of(outcome: Outcome) -> Status {
     match outcome {
@@ -201,6 +248,10 @@ impl State {
             (Phase::Main, _) => step.condition.as_deref(),
             (Phase::Pre, Some(Runs::Node(node))) => node.pre_if.as_deref().or(Some("always()")),
             (Phase::Post, Some(Runs::Node(node))) => node.post_if.as_deref().or(Some("always()")),
+            (Phase::Pre, Some(Runs::Container(run))) => run.pre_if.as_deref().or(Some("always()")),
+            (Phase::Post, Some(Runs::Container(run))) => {
+                run.post_if.as_deref().or(Some("always()"))
+            }
             (Phase::Pre | Phase::Post, _) => Some("always()"),
         };
         let nothing = match phase {
@@ -253,6 +304,11 @@ impl State {
                         composite,
                         inputs,
                     }),
+                    Runs::Container(container) => {
+                        show_action(&mut env, used, &inputs, saved);
+                        let code = container_code(container, phase, &inputs, &mut env, &scope)?;
+                        Work::Program(code)
+                    }
                     Runs::Node(node) => {
                         let file = match phase {
                             Phase::Pre => node.pre.as_ref(),
@@ -278,7 +334,8 @@ impl State {
             (Run::Action { .. }, None) => return Ok(None),
         };
         // The steps of a composite action add the paths themselves.
-        if !self.paths.is_empty() && matches!(work, Work::Program(_)) {
+        let own_path = matches!(&work, Work::Program(Code::Container { .. }));
+        if !self.paths.is_empty() && matches!(work, Work::Program(_)) && !own_path {
             let path = env
                 .get("PATH")
                 .cloned()

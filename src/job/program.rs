@@ -16,6 +16,7 @@ use tokio::time::Instant;
 use crate::{
     job::{
         Place,
+        docker::{self, Action},
         environment::Control,
         script::{self, End, Script},
         state::State,
@@ -33,6 +34,12 @@ pub(super) enum Code {
     },
     /// The JavaScript file of an action.
     Node { file: PathBuf },
+    /// The image of a Docker action.
+    Container {
+        image: String,
+        entrypoint: Option<String>,
+        arguments: Vec<String>,
+    },
 }
 
 /// One program to run.
@@ -64,6 +71,11 @@ pub(super) async fn run(
     let script_file = place.directories.script(&call.id);
     let end = async {
         files.create(&mut env, &place.environment).await?;
+        let script = Script {
+            deadline: call.limit,
+            cancellable: call.cancellable,
+            report_interval,
+        };
         let (program, directory) = match &call.code {
             Code::Script {
                 text,
@@ -82,16 +94,23 @@ pub(super) async fn run(
                 (program, directory)
             }
             Code::Node { file } => (Program::Node { file }, workspace.clone()),
+            Code::Container {
+                image,
+                entrypoint,
+                arguments,
+            } => {
+                let action = Action {
+                    id: &call.id,
+                    image,
+                    entrypoint: entrypoint.as_deref(),
+                    arguments,
+                    env,
+                };
+                return docker::run(action, script, place, finished, saved, reporter).await;
+            }
         };
-        let script = Script {
-            program,
-            directory,
-            env,
-            deadline: call.limit,
-            cancellable: call.cancellable,
-            report_interval,
-        };
-        script::run(script, &place.environment, finished, saved, reporter).await
+        let running = place.environment.start(program, &directory, &env).await?;
+        script::run(script, running, finished, saved, reporter).await
     }
     .await;
 

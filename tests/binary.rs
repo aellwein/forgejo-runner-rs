@@ -74,8 +74,8 @@ async fn declares_polls_and_stops_on_sigterm() {
         .env(config::UUID, "c9e50be9-a7c3-4aee-ba35-624c4ff8c519")
         .env(config::TOKEN, "not-a-real-token")
         .env(config::LABELS, "docker")
-        // A missing engine is worth a warning, and no reason to stop.
-        .env(config::ENGINE, "/nonexistent/engine.sock")
+        // A missing engine is worth a warning, and no reason to stop. So is one without TLS.
+        .env(config::ENGINE, "tcp://127.0.0.1:1")
         .env_remove(config::TOKEN_FILE)
         .env_remove(config::FETCH_INTERVAL)
         .stderr(Stdio::piped())
@@ -102,8 +102,10 @@ async fn declares_polls_and_stops_on_sigterm() {
     started.unwrap();
     assert!(signalled.success());
     assert!(status.success(), "{status}");
-    assert!(
-        logged.contains("the container engine is not there"),
-        "{logged}"
-    );
+    for warning in [
+        "the container engine is not there",
+        "the container engine is reached without TLS",
+    ] {
+        assert!(logged.contains(warning), "{logged}");
+    }
 }
