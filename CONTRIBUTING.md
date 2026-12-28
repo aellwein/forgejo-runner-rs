@@ -37,8 +37,8 @@ scope.
 3. Sign your commits.
 4. Open a pull request that says what changed and why. One pull request holds one logical change.
    Pull requests are merged by squash or rebase.
-5. All checks must pass before it is merged: `check` (format, clippy, tests and documentation) and the
-   static builds for amd64 and arm64.
+5. All checks must pass before it is merged: `check` (format, clippy, tests and documentation),
+   `coverage` and the static builds for amd64 and arm64.
 
 ## Licensing
 
