@@ -1,14 +1,18 @@
 //! Reports the state and the log of one task to the server.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
+use tokio::time;
 
 use thiserror::Error;
 use tracing::warn;
 
 use crate::{
     client::{Client, ClientError},
+    mask::Masker,
     proto::runner::{
-        LogRow, StepState, TaskState, UpdateLogRequest, UpdateTaskRequest, UpdateTaskResponse,
+        LogRow, Result as TaskResult, StepState, TaskState, UpdateLogRequest, UpdateTaskRequest,
+        UpdateTaskResponse,
     },
 };
 
@@ -23,14 +27,16 @@ pub enum Outcome {
     Success,
     Failure,
     Cancelled,
+    Skipped,
 }
 
-impl From<Outcome> for crate::proto::runner::Result {
+impl From<Outcome> for TaskResult {
     fn from(outcome: Outcome) -> Self {
         match outcome {
             Outcome::Success => Self::Success,
             Outcome::Failure => Self::Failure,
             Outcome::Cancelled => Self::Cancelled,
+            Outcome::Skipped => Self::Skipped,
         }
     }
 }
@@ -67,6 +73,8 @@ pub struct Reporter<'a> {
     /// Whether the server has the whole log and was told that there is no more.
     log_closed: bool,
     steps: Vec<StepState>,
+    masker: Masker,
+    outputs: BTreeMap<String, String>,
     retry_delay: Duration,
 }
 
@@ -81,6 +89,8 @@ impl<'a> Reporter<'a> {
             pending: Vec::new(),
             log_closed: false,
             steps: Vec::new(),
+            masker: Masker::default(),
+            outputs: BTreeMap::new(),
             retry_delay,
         }
     }
@@ -88,8 +98,23 @@ impl<'a> Reporter<'a> {
     pub fn log(&mut self, line: impl Into<String>) {
         self.pending.push(LogRow {
             time: Some(SystemTime::now().into()),
-            content: line.into(),
+            content: self.masker.mask(line.into()),
         });
+    }
+
+    /// Keeps `secret` out of the lines logged from now on.
+    pub fn mask(&mut self, secret: &str) {
+        self.masker.add(secret);
+    }
+
+    #[must_use]
+    pub fn finds_secret_in(&self, text: &str) -> bool {
+        self.masker.finds_secret_in(text)
+    }
+
+    /// The outputs of the job, sent with its result.
+    pub fn set_outputs(&mut self, outputs: BTreeMap<String, String>) {
+        self.outputs = outputs;
     }
 
     /// Sets the number of steps of the job, none of which has run.
@@ -115,7 +140,7 @@ impl<'a> Reporter<'a> {
     pub fn end_step(&mut self, index: usize, outcome: Outcome) {
         let next_line = self.next_line();
         if let Some(step) = self.steps.get_mut(index) {
-            step.result = crate::proto::runner::Result::from(outcome).into();
+            step.result = TaskResult::from(outcome).into();
             step.stopped_at = Some(SystemTime::now().into());
             step.log_length = next_line - step.log_index;
         }
@@ -125,8 +150,8 @@ impl<'a> Reporter<'a> {
     pub fn skip_step(&mut self, index: usize, outcome: Outcome) {
         if let Some(step) = self.steps.get_mut(index) {
             step.result = match outcome {
-                Outcome::Cancelled => crate::proto::runner::Result::Cancelled,
-                Outcome::Success | Outcome::Failure => crate::proto::runner::Result::Skipped,
+                Outcome::Cancelled => TaskResult::Cancelled,
+                Outcome::Success | Outcome::Failure | Outcome::Skipped => TaskResult::Skipped,
             }
             .into();
         }
@@ -151,7 +176,7 @@ impl<'a> Reporter<'a> {
         let result = response.state.map(|state| state.result());
         Ok(matches!(
             result,
-            Some(crate::proto::runner::Result::Cancelled | crate::proto::runner::Result::Failure)
+            Some(TaskResult::Cancelled | TaskResult::Failure)
         ))
     }
 
@@ -159,10 +184,7 @@ impl<'a> Reporter<'a> {
         &self,
         outcome: Option<Outcome>,
     ) -> Result<UpdateTaskResponse, ClientError> {
-        let result = outcome.map_or(
-            crate::proto::runner::Result::Unspecified,
-            crate::proto::runner::Result::from,
-        );
+        let result = outcome.map_or(TaskResult::Unspecified, TaskResult::from);
         let request = UpdateTaskRequest {
             state: Some(TaskState {
                 id: self.task_id,
@@ -171,7 +193,9 @@ impl<'a> Reporter<'a> {
                 stopped_at: outcome.map(|_| SystemTime::now().into()),
                 steps: self.steps.clone(),
             }),
-            outputs: Default::default(),
+            outputs: outcome
+                .map(|_| self.outputs.clone().into_iter().collect())
+                .unwrap_or_default(),
         };
         self.client.update_task(&request).await
     }
@@ -188,7 +212,7 @@ impl<'a> Reporter<'a> {
             match self.try_finish(outcome).await {
                 Err(error) if error.is_transient() && attempt < ATTEMPTS => {
                     warn!(task = self.task_id, %error, "cannot report the task, retrying");
-                    tokio::time::sleep(delay).await;
+                    time::sleep(delay).await;
                     delay = (delay * 2).min(LONGEST_DELAY);
                     attempt += 1;
                 }

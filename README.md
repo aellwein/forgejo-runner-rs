@@ -6,8 +6,8 @@
 A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner written in Rust, rewritten
 from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
-**Status:** it runs `run` steps on the host. A job that needs anything else, such as `uses:`, `if:`,
-`${{ }}` expressions or a container, fails and says why.
+**Status:** it runs `run` steps on the host, with `if`, expressions and secrets. A job that needs
+anything else, such as `uses:`, a matrix or a container, fails and says why.
 
 ## Scope
 
@@ -36,6 +36,20 @@ from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Without a scheme it runs in a
 `node:26-trixie` container.
 
+## What a workflow can use
+
+- **Expressions** in `run`, `env`, `working-directory`, `runs-on`, `if` and job `outputs`, with the
+  contexts `github` (or `forgejo`), `env`, `secrets`, `vars`, `needs`, `inputs`, `steps`, `job` and
+  `runner`.
+- **Functions:** `contains`, `startsWith`, `endsWith`, `format`, `join`, `toJSON`, `fromJSON`, `success`,
+  `failure`, `always` and `cancelled`. `hashFiles` is not there yet.
+- **Files:** `GITHUB_OUTPUT`, `GITHUB_ENV` and `GITHUB_PATH`, also under `FORGEJO_` names.
+- **Commands:** `::add-mask::`, `::stop-commands::` and those that Forgejo shows itself, such as
+  `::error::` and `::group::`. As in Forgejo Runner, `set-output`, `set-env` and `add-path` are ignored.
+
+Secrets and tokens show as `***` in the log. This finds their exact text only: a secret that a step
+encodes or cuts apart is not recognised.
+
 ## Host jobs are not isolated
 
 A step on a `host` label runs as the user of the runner. It starts with a clean environment, so it does
@@ -47,7 +61,7 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] Configuration from the environment, protocol client, declaring the runner
 - [x] Fetching tasks, reporting state and logs
 - [x] `run` steps on the host, cancellation and timeouts
-- [ ] Expressions, contexts, workflow commands and secret masking
+- [x] Expressions, contexts, workflow commands and secret masking
 - [ ] Containers through the Docker-compatible API
 - [ ] JavaScript, composite and Docker actions
 - [ ] Cache and artifact support

@@ -1,9 +1,13 @@
 //! A Forgejo Actions runner.
 
 pub mod client;
+pub mod commands;
 pub mod config;
+pub mod context;
+pub mod expression;
 pub mod job;
 pub mod label;
+pub mod mask;
 pub mod poll;
 pub mod process;
 pub mod proto;

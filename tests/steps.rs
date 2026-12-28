@@ -1,6 +1,7 @@
 //! Runs jobs with real shell scripts on the host, against a server that records the reports.
 
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -11,11 +12,12 @@ use forgejo_runner::{
     job::Settings,
     poll::Poller,
     proto::runner::{
-        FetchTaskResponse, Result as TaskResult, Task, TaskState, UpdateLogRequest,
+        FetchTaskResponse, Result as TaskResult, Task, TaskNeed, TaskState, UpdateLogRequest,
         UpdateLogResponse, UpdateTaskRequest, UpdateTaskResponse,
     },
 };
 use prost::Message;
+use prost_types::{Struct, Value, value::Kind};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
 
 const FETCH: &str = "/api/actions/runner.v1.RunnerService/FetchTask";
@@ -26,6 +28,7 @@ struct Report {
     lines: Vec<String>,
     state: TaskState,
     work_dir: PathBuf,
+    outputs: BTreeMap<String, String>,
 }
 
 impl Report {
@@ -52,12 +55,23 @@ fn protobuf(message: &impl Message) -> ResponseTemplate {
 /// Runs the job `job`, written as the body of a YAML mapping, and returns what was reported.
 /// The server answers reports of the running task with `server_result`.
 async fn run_job(name: &str, job: &str, timeout: Duration, server_result: TaskResult) -> Report {
+    run_task(name, job, timeout, server_result, Task::default()).await
+}
+
+/// Like `run_job`, for a task that carries `task` besides its workflow.
+async fn run_task(
+    name: &str,
+    job: &str,
+    timeout: Duration,
+    server_result: TaskResult,
+    task: Task,
+) -> Report {
     let server = MockServer::start().await;
     let payload = format!("on: push\njobs:\n  test:\n{job}");
     let task = Task {
         id: 7,
         workflow_payload: Some(payload.into()),
-        ..Task::default()
+        ..task
     };
     Mock::given(path(FETCH))
         .respond_with(protobuf(&FetchTaskResponse {
@@ -123,10 +137,17 @@ async fn run_job(name: &str, job: &str, timeout: Duration, server_result: TaskRe
         .map(|request| UpdateTaskRequest::decode(request.body.as_slice()).unwrap())
         .and_then(|request| request.state)
         .unwrap();
+    let outputs = requests
+        .iter()
+        .rfind(|request| request.url.path() == UPDATE)
+        .map(|request| UpdateTaskRequest::decode(request.body.as_slice()).unwrap())
+        .unwrap()
+        .outputs;
     Report {
         lines,
         state,
         work_dir,
+        outputs: outputs.into_iter().collect(),
     }
 }
 
@@ -378,9 +399,9 @@ async fn fails_a_job_it_cannot_run() {
             "No label",
         ),
         (
-            "condition",
-            "    runs-on: test\n    steps: [{ run: x, if: false }]\n",
-            "`if` of a step is not supported",
+            "expression",
+            "    runs-on: test\n    steps: [{ run: 'echo ${{ matrix.os }}' }]\n",
+            "the context `matrix` is not available",
         ),
         (
             "empty-step",
@@ -396,4 +417,240 @@ async fn fails_a_job_it_cannot_run() {
             report.lines
         );
     }
+}
+
+fn text(value: &str) -> Value {
+    Value {
+        kind: Some(Kind::StringValue(value.to_owned())),
+    }
+}
+
+/// A task with a token, a secret, a variable and a needed job.
+fn task_with_contexts() -> Task {
+    let context = [("token", "task-token-value"), ("ref_name", "main")];
+    Task {
+        context: Some(Struct {
+            fields: context
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), text(value)))
+                .collect(),
+        }),
+        secrets: [("PASSWORD".to_owned(), "hunter2-secret".to_owned())].into(),
+        vars: [("REGION".to_owned(), "north".to_owned())].into(),
+        needs: [(
+            "build".to_owned(),
+            TaskNeed {
+                outputs: [("version".to_owned(), "1.2.3".to_owned())].into(),
+                result: TaskResult::Success.into(),
+            },
+        )]
+        .into(),
+        ..Task::default()
+    }
+}
+
+async fn run_with_contexts(name: &str, job: &str) -> Report {
+    run_task(
+        name,
+        job,
+        Duration::from_secs(30),
+        TaskResult::Unspecified,
+        task_with_contexts(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn evaluates_expressions_and_conditions() {
+    let report = run_with_contexts(
+        "expressions",
+        r#"    runs-on: ${{ 'test' }}
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      BOTH: v${{ needs.build.outputs.version }}-${{ vars.REGION }}
+    steps:
+      - run: echo "$BOTH ${{ env.VERSION }} $GITHUB_REF_NAME ${{ github.ref_name }}"
+      - run: echo not-reached
+        if: vars.REGION == 'south'
+      - run: exit 1
+        id: broken
+        continue-on-error: true
+      - run: echo "${{ steps.broken.outcome }} ${{ steps.broken.conclusion }}"
+      - run: exit 1
+      - run: echo not-reached
+      - run: echo "${{ job.status }}"
+        if: failure()
+"#,
+    )
+    .await;
+
+    use TaskResult::{Failure, Skipped, Success};
+    assert_eq!(report.result(), Failure);
+    assert_eq!(
+        report.steps(),
+        [
+            Success, Skipped, Failure, Success, Failure, Skipped, Success
+        ]
+    );
+    assert_eq!(report.log_of(0), ["v1.2.3-north 1.2.3 main main"]);
+    assert_eq!(report.log_of(3), ["failure success"]);
+    assert_eq!(report.log_of(6), ["failure"]);
+}
+
+#[tokio::test]
+async fn passes_on_what_steps_write_to_the_files() {
+    let report = run_with_contexts(
+        "files",
+        r#"    runs-on: test
+    outputs:
+      greeting: ${{ steps.first.outputs.greeting }}
+      leak: ${{ secrets.PASSWORD }}
+    steps:
+      - id: first
+        run: |
+          echo "greeting=hello" >> "$GITHUB_OUTPUT"
+          printf 'MANY<<END\none\ntwo\nEND\n' >> "$GITHUB_ENV"
+          echo "GITHUB_SHA=forged" >> "$FORGEJO_ENV"
+          mkdir bin && printf '#!/bin/sh\necho from-the-tool\n' > bin/tool && chmod +x bin/tool
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - run: |
+          echo "$MANY"
+          tool
+          echo "${{ steps.first.outputs.greeting }} ${GITHUB_SHA:-unset}"
+      - run: echo nonsense >> "$GITHUB_OUTPUT"
+"#,
+    )
+    .await;
+
+    assert_eq!(
+        report.log_of(1),
+        ["one", "two", "from-the-tool", "hello unset"]
+    );
+    assert_eq!(report.steps()[2], TaskResult::Failure);
+    assert_eq!(
+        report.outputs,
+        BTreeMap::from([("greeting".to_owned(), "hello".to_owned())])
+    );
+}
+
+#[tokio::test]
+async fn hides_secrets() {
+    let report = run_with_contexts(
+        "secrets",
+        r#"    runs-on: test
+    steps:
+      - run: |
+          echo "${{ secrets.PASSWORD }} ${{ secrets.GITHUB_TOKEN }} ${{ github.token }}"
+          echo '${{ toJSON(github) }}'
+          echo "::add-mask::made-up-later"
+          echo "it was made-up-later"
+          echo "::set-output name=a::b"
+"#,
+    )
+    .await;
+
+    let log = report.lines.join("\n");
+    for secret in ["hunter2-secret", "task-token-value", "made-up-later"] {
+        assert!(!log.contains(secret), "{secret} shows in {log}");
+    }
+    assert_eq!(report.log_of(0)[0], "*** *** ***");
+    assert!(log.contains("it was ***"));
+    assert!(log.contains("The command set-output is not supported"));
+}
+
+#[tokio::test]
+async fn still_cleans_up_after_a_cancellation() {
+    let report = run_job(
+        "cleanup",
+        r#"    runs-on: test
+    steps:
+      - run: sleep 60
+      - run: echo not-reached
+      - run: sleep 0.3; echo cleaned
+        if: always()
+      - run: echo also
+        if: ${{ cancelled() }}
+"#,
+        Duration::from_secs(120),
+        TaskResult::Cancelled,
+    )
+    .await;
+
+    use TaskResult::{Cancelled, Success};
+    assert_eq!(report.result(), Cancelled);
+    assert_eq!(report.steps(), [Cancelled, Cancelled, Success, Success]);
+    assert_eq!(report.log_of(2), ["cleaned"]);
+}
+
+#[tokio::test]
+async fn skips_a_job_whose_condition_is_false() {
+    let report = run(
+        "skipped",
+        "    runs-on: test\n    if: false\n    steps: [{ run: exit 1 }]\n",
+    )
+    .await;
+
+    assert_eq!(report.result(), TaskResult::Skipped);
+}
+
+#[tokio::test]
+async fn skips_a_job_that_needs_a_skipped_job() {
+    let mut task = task_with_contexts();
+    task.needs.get_mut("build").unwrap().result = TaskResult::Skipped.into();
+    for (name, condition, expected) in [
+        ("needs-skipped", "true", TaskResult::Skipped),
+        ("needs-skipped-none", "failure()", TaskResult::Skipped),
+        ("needs-skipped-always", "always()", TaskResult::Success),
+    ] {
+        let job =
+            format!("    runs-on: test\n    if: {condition}\n    steps: [{{ run: 'true' }}]\n");
+        let report = run_task(
+            name,
+            &job,
+            Duration::from_secs(30),
+            TaskResult::Unspecified,
+            task.clone(),
+        )
+        .await;
+        assert_eq!(report.result(), expected, "{condition}");
+    }
+}
+
+#[tokio::test]
+async fn fails_where_an_expression_is_wrong() {
+    let report = run(
+        "bad-env",
+        "    runs-on: test\n    env: { A: '${{ nothing }}' }\n    steps: [{ run: 'true' }]\n",
+    )
+    .await;
+    assert_eq!(report.result(), TaskResult::Failure);
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|line| line.starts_with("Cannot set the environment"))
+    );
+
+    let report = run(
+        "bad-step",
+        r#"    runs-on: test
+    outputs: { broken: '${{ nothing }}' }
+    steps:
+      - run: 'true'
+        working-directory: ${{ 'a' }
+      - run: echo "::debug::hidden"
+        if: always()
+        timeout-minutes: 1
+"#,
+    )
+    .await;
+    assert_eq!(report.steps(), [TaskResult::Failure, TaskResult::Success]);
+    assert!(report.log_of(0)[0].starts_with("Cannot run the step"));
+    assert!(report.log_of(1).is_empty());
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|line| line.starts_with("Cannot set the output"))
+    );
 }

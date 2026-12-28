@@ -1,9 +1,11 @@
 //! A script running on the host, in a process group of its own.
 
 use std::{
+    env,
     io::{self, BufRead, BufReader, PipeReader, Read},
     path::Path,
     process::{ExitStatus, Stdio},
+    thread::Builder,
     time::Duration,
 };
 
@@ -11,6 +13,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::{
     process::{Child, Command},
     sync::mpsc,
+    time,
 };
 
 use crate::workflow::{Env, Shell};
@@ -63,7 +66,7 @@ impl Process {
             .envs(
                 INHERITED
                     .iter()
-                    .filter_map(|name| Some((name, std::env::var_os(name)?))),
+                    .filter_map(|name| Some((name, env::var_os(name)?))),
             )
             .envs(env)
             .stdin(Stdio::null())
@@ -81,7 +84,7 @@ impl Process {
         let (lines, output) = mpsc::channel(1024);
         // Reading blocks, and a script can leave the pipe open for ever: a thread of its own
         // does not hold up the runtime.
-        std::thread::Builder::new()
+        Builder::new()
             .name("step-output".to_owned())
             .spawn(move || read_lines(reader, &lines))?;
 
@@ -100,10 +103,7 @@ impl Process {
     /// Asks the process group to end, and kills it if it does not.
     pub async fn stop(&mut self) {
         self.signal(Signal::TERM);
-        if tokio::time::timeout(GRACE, self.child.wait())
-            .await
-            .is_err()
-        {
+        if time::timeout(GRACE, self.child.wait()).await.is_err() {
             self.signal(Signal::KILL);
             // Nothing is left to do if even this fails.
             let _ = self.child.wait().await;
@@ -132,8 +132,8 @@ fn bash() -> Command {
 }
 
 fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|directory| directory.join(program).is_file())
+    env::var_os("PATH").is_some_and(|path| {
+        env::split_paths(&path).any(|directory| directory.join(program).is_file())
     })
 }
 

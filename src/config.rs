@@ -1,6 +1,6 @@
 //! Configuration from environment variables, such as those filled from a Kubernetes secret.
 
-use std::{fmt, fs, io, path::PathBuf, str::FromStr, time::Duration};
+use std::{env, fmt, fs, io, path::PathBuf, str::FromStr, time::Duration};
 
 use reqwest::header::HeaderValue;
 use thiserror::Error;
@@ -158,10 +158,8 @@ impl Config {
         };
         let fetch_interval = seconds(FETCH_INTERVAL, DEFAULT_FETCH_INTERVAL)?;
         let timeout = seconds(TIMEOUT, DEFAULT_TIMEOUT)?;
-        let work_dir = get(WORK_DIR).map_or_else(
-            || std::env::temp_dir().join("forgejo-runner"),
-            PathBuf::from,
-        );
+        let work_dir =
+            get(WORK_DIR).map_or_else(|| env::temp_dir().join("forgejo-runner"), PathBuf::from);
         if !work_dir.is_absolute() {
             return Err(ConfigError::WorkDir);
         }
