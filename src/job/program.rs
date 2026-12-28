@@ -66,6 +66,14 @@ pub(super) struct Call {
     pub(super) cancellable: bool,
 }
 
+impl Call {
+    /// The place among the steps of the job of the step that this is, or is part of.
+    fn step(&self) -> usize {
+        let place = self.id.split('-').next().unwrap_or_default();
+        place.parse().unwrap_or_default()
+    }
+}
+
 /// Runs `call`. What is left running is kept by `finished`, what the action saves goes to `saved`, the environment to `state`. Returns what
 /// the program came to and its outputs.
 pub(super) async fn run(
@@ -79,6 +87,7 @@ pub(super) async fn run(
 ) -> (Outcome, Env) {
     let started = SystemTime::now();
     let files = place.directories.files(&call.id);
+    let step = call.step();
     let mut env = call.env;
     let workspace = place.directories.workspace();
     let script_file = place.directories.script(&call.id);
@@ -144,6 +153,13 @@ pub(super) async fn run(
             Outcome::Failure
         }
     };
+
+    match files.read_summary(&place.environment).await {
+        Ok(summary) if summary.is_empty() => {}
+        Ok(summary) => reporter.summarize(step, &summary),
+        // It does not change how the step ended.
+        Err(error) => reporter.log(format!("Cannot read the summary of the step: {error}")),
+    }
 
     let mut outputs = Env::new();
     match files.read(&place.environment).await {

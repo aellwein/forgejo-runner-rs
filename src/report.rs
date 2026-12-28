@@ -2,12 +2,15 @@
 // Copyright (c) 2026, Alexander Ellwein
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Reports the state and the log of one task to the server.
+//! Reports the state, the log and the summaries of one task to the server.
+
+mod summaries;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 use tokio::time;
 
+use reqwest::StatusCode;
 use thiserror::Error;
 use tracing::warn;
 
@@ -15,10 +18,12 @@ use crate::{
     client::{Client, ClientError},
     mask::Masker,
     proto::runner::{
-        LogRow, Result as TaskResult, StepState, TaskState, UpdateLogRequest, UpdateTaskRequest,
-        UpdateTaskResponse,
+        LogRow, Result as TaskResult, StepState, TaskState, UpdateLogRequest,
+        UpdateStepSummaryRequest, UpdateTaskRequest, UpdateTaskResponse,
     },
 };
+
+use self::summaries::Summaries;
 
 const ATTEMPTS: u32 = 10;
 const LONGEST_DELAY: Duration = Duration::from_secs(30);
@@ -77,6 +82,7 @@ pub struct Reporter<'a> {
     /// Whether the server has the whole log and was told that there is no more.
     log_closed: bool,
     steps: Vec<StepState>,
+    summaries: Summaries,
     masker: Masker,
     outputs: BTreeMap<String, String>,
     retry_delay: Duration,
@@ -93,6 +99,7 @@ impl<'a> Reporter<'a> {
             pending: Vec::new(),
             log_closed: false,
             steps: Vec::new(),
+            summaries: Summaries::default(),
             masker: Masker::default(),
             outputs: BTreeMap::new(),
             retry_delay,
@@ -104,6 +111,15 @@ impl<'a> Reporter<'a> {
             time: Some(SystemTime::now().into()),
             content: self.masker.mask(line.into()),
         });
+    }
+
+    /// Adds Markdown to the summary of the step `index`.
+    pub fn summarize(&mut self, index: usize, text: &str) {
+        let text = self.masker.mask(text.to_owned());
+        let step = i64::try_from(index).unwrap_or(i64::MAX);
+        if !self.summaries.add(step, &text) {
+            self.log("The summary of the step is cut off at 1 MiB.");
+        }
     }
 
     /// Keeps `secret` out of the lines logged from now on.
@@ -177,11 +193,37 @@ impl<'a> Reporter<'a> {
             self.send_log(false).await?;
         }
         let response = self.update_task(None).await?;
+        self.send_summaries().await;
         let result = response.state.map(|state| state.result());
         Ok(matches!(
             result,
             Some(TaskResult::Cancelled | TaskResult::Failure)
         ))
+    }
+
+    /// Sends the summaries that changed. They are not worth failing the task, so what cannot be
+    /// sent is tried again with the next report.
+    async fn send_summaries(&mut self) {
+        let summaries = self.summaries.unsent();
+        if summaries.is_empty() {
+            return;
+        }
+        let request = UpdateStepSummaryRequest {
+            task_id: self.task_id,
+            summaries,
+        };
+        match self.client.update_step_summary(&request).await {
+            Ok(_) => self.summaries.sent(),
+            // The server is older than summaries.
+            Err(ClientError::Server {
+                status: StatusCode::NOT_FOUND | StatusCode::NOT_IMPLEMENTED,
+                ..
+            }) => {
+                self.log("This Forgejo instance does not show summaries of steps.");
+                self.summaries.clear();
+            }
+            Err(error) => warn!(task = self.task_id, %error, "cannot send the summaries"),
+        }
     }
 
     async fn update_task(
@@ -227,6 +269,8 @@ impl<'a> Reporter<'a> {
 
     /// The log goes first: the server takes no more lines once the task has a result.
     async fn try_finish(&mut self, outcome: Outcome) -> Result<(), ReportError> {
+        // Before the log, which may have something to say about them.
+        self.send_summaries().await;
         // A retry of the result must not send to the log again: the server has closed it.
         while !self.log_closed {
             let sent = self.pending.len();

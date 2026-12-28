@@ -18,7 +18,8 @@ use forgejo_runner::{
     poll::Poller,
     proto::runner::{
         FetchTaskResponse, Result as TaskResult, Task, TaskState, UpdateLogRequest,
-        UpdateLogResponse, UpdateTaskRequest, UpdateTaskResponse,
+        UpdateLogResponse, UpdateStepSummaryRequest, UpdateStepSummaryResponse, UpdateTaskRequest,
+        UpdateTaskResponse,
     },
 };
 use prost::Message;
@@ -27,6 +28,7 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
 
 const FETCH: &str = "/api/actions/runner.v1.RunnerService/FetchTask";
 const LOG: &str = "/api/actions/runner.v1.RunnerService/UpdateLog";
+const SUMMARY: &str = "/api/actions/runner.v1.RunnerService/UpdateStepSummary";
 const UPDATE: &str = "/api/actions/runner.v1.RunnerService/UpdateTask";
 
 // Each test binary compiles this module and uses its own part of it, so the lint is wrong here.
@@ -36,6 +38,8 @@ pub struct Report {
     pub state: TaskState,
     pub work_dir: PathBuf,
     pub outputs: BTreeMap<String, String>,
+    /// The summary of each step that has one, as last sent.
+    pub summaries: BTreeMap<i64, String>,
 }
 
 impl Report {
@@ -90,6 +94,10 @@ pub async fn run_task(
                 ack_index: sent.index + i64::try_from(sent.rows.len()).unwrap(),
             })
         })
+        .mount(&server)
+        .await;
+    Mock::given(path(SUMMARY))
+        .respond_with(protobuf(&UpdateStepSummaryResponse {}))
         .mount(&server)
         .await;
     Mock::given(path(UPDATE))
@@ -157,7 +165,15 @@ pub async fn run_task(
         .map(|request| UpdateTaskRequest::decode(request.body.as_slice()).unwrap())
         .unwrap()
         .outputs;
+    let summaries = requests
+        .iter()
+        .filter(|request| request.url.path() == SUMMARY)
+        .map(|request| UpdateStepSummaryRequest::decode(request.body.as_slice()).unwrap())
+        .flat_map(|request| request.summaries)
+        .map(|summary| (summary.step_number, summary.content))
+        .collect();
     Report {
+        summaries,
         lines,
         state,
         work_dir,

@@ -84,6 +84,8 @@ The runner fetches over HTTP itself and needs no `git` for that.
   sent in clear text.
 - `pre`, `main` and `post` run with `pre-if` and `post-if`.
 - Actions are fetched anew for every job.
+- What a step writes to `GITHUB_STEP_SUMMARY` is sent to Forgejo, which shows it if it can: at most 1 MiB
+  per step.
 - Artifacts are stored by Forgejo: every step gets the URLs and the token of the job in the `ACTIONS_*`
   variables. `actions/upload-artifact` and `download-artifact` from version 4 on refuse servers other
   than GitHub; use `https://code.forgejo.org/forgejo/upload-artifact@v4` and `download-artifact@v4`.
