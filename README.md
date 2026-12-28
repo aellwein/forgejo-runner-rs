@@ -6,8 +6,8 @@
 A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner written in Rust, rewritten
 from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
-**Status:** it runs `run` steps on the host, with `if`, expressions and secrets. A job that needs
-anything else, such as `uses:`, a matrix or a container, fails and says why.
+**Status:** it runs `run` steps on the host or in a container, with `if`, expressions and secrets. A job
+that needs anything else, such as `uses:` or a matrix, fails and says why.
 
 ## Scope
 
@@ -21,17 +21,18 @@ anything else, such as `uses:`, a matrix or a container, fails and says why.
 
 ## Configuration
 
-| Variable                        | Meaning                                                             |
-|---------------------------------|---------------------------------------------------------------------|
-| `FORGEJO_INSTANCE_URL`          | URL of the Forgejo instance                                         |
-| `FORGEJO_RUNNER_UUID`           | UUID of the runner                                                  |
-| `FORGEJO_RUNNER_TOKEN`          | Token of the runner                                                 |
-| `FORGEJO_RUNNER_TOKEN_FILE`     | File holding the token, instead of `FORGEJO_RUNNER_TOKEN`           |
-| `FORGEJO_RUNNER_LABELS`         | Comma-separated, such as `self-hosted:host,docker`                  |
-| `FORGEJO_RUNNER_FETCH_INTERVAL` | Seconds between asking for tasks, 2 by default                      |
-| `FORGEJO_RUNNER_WORK_DIR`       | Directory for job workspaces, in the temporary directory by default |
-| `FORGEJO_RUNNER_TIMEOUT`        | Longest time a job may run, in seconds, 3 hours by default          |
-| `RUST_LOG`                      | Log filter, `info` by default                                       |
+| Variable                        | Meaning                                                                      |
+|---------------------------------|------------------------------------------------------------------------------|
+| `FORGEJO_INSTANCE_URL`          | URL of the Forgejo instance                                                  |
+| `FORGEJO_RUNNER_UUID`           | UUID of the runner                                                           |
+| `FORGEJO_RUNNER_TOKEN`          | Token of the runner                                                          |
+| `FORGEJO_RUNNER_TOKEN_FILE`     | File holding the token, instead of `FORGEJO_RUNNER_TOKEN`                    |
+| `FORGEJO_RUNNER_LABELS`         | Comma-separated, such as `self-hosted:host,docker`                           |
+| `FORGEJO_RUNNER_FETCH_INTERVAL` | Seconds between asking for tasks, 2 by default                               |
+| `FORGEJO_RUNNER_WORK_DIR`       | Directory for job workspaces, in the temporary directory by default          |
+| `FORGEJO_RUNNER_TIMEOUT`        | Longest time a job may run, in seconds, 3 hours by default                   |
+| `FORGEJO_RUNNER_DOCKER_HOST`    | Socket of the container engine, else `DOCKER_HOST` or `/var/run/docker.sock` |
+| `RUST_LOG`                      | Log filter, `info` by default                                                |
 
 A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Without a scheme it runs in a
 `node:26-trixie` container.
@@ -50,6 +51,20 @@ A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Withou
 Secrets and tokens show as `***` in the log. This finds their exact text only: a secret that a step
 encodes or cuts apart is not recognised.
 
+## Jobs in containers
+
+A `docker` label runs each job in a container of its own, which is removed afterwards. It needs Docker or
+Podman on a Unix socket; for Podman that is what `podman system service` serves. containerd has no such
+API and is not supported.
+
+- The image is pulled if the engine does not have it, which counts against the time limit of the job.
+  Private registries need the image to be there already, as the runner cannot log in to them yet.
+- The image needs `/bin/sh`. Steps use `bash` if it has it.
+- Stopping a step, on cancellation or timeout, restarts the container: background processes of earlier
+  steps end too, and files stay.
+- The engine socket is not mounted into the job, so jobs cannot build or run containers.
+- `container:` and `services:` in a workflow are not supported yet.
+
 ## Host jobs are not isolated
 
 A step on a `host` label runs as the user of the runner. It starts with a clean environment, so it does
@@ -62,7 +77,7 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] Fetching tasks, reporting state and logs
 - [x] `run` steps on the host, cancellation and timeouts
 - [x] Expressions, contexts, workflow commands and secret masking
-- [ ] Containers through the Docker-compatible API
+- [x] Containers through the Docker-compatible API
 - [ ] JavaScript, composite and Docker actions
 - [ ] Cache and artifact support
 - [ ] Matrix, service containers and reusable workflows

@@ -2,7 +2,8 @@ use std::{env, io, time::Duration};
 
 use anyhow::{Context, Result};
 use forgejo_runner::{
-    client::Client, config::Config, job::Settings, poll::Poller, proto::runner::DeclareRequest,
+    client::Client, config::Config, engine::Engine, job::Settings, label::Backend, poll::Poller,
+    proto::runner::DeclareRequest,
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -55,11 +56,21 @@ async fn main() -> Result<()> {
         // Fails only if the poller is gone already.
         let _ = shutdown.send(true);
     });
+    let needs_engine = config
+        .labels
+        .iter()
+        .any(|label| matches!(label.backend, Backend::Container { .. }));
+    if needs_engine && let Err(error) = Engine::new(&config.engine).ping().await {
+        // It may come up later, and jobs on the host do not need it.
+        warn!(error = %error, "the container engine is not there");
+    }
     let settings = Settings {
         labels: config.labels,
         work_dir: config.work_dir,
         timeout: config.timeout,
         report_interval: Duration::from_secs(1),
+        engine: config.engine,
+        runner: config.uuid,
     };
     Poller::new(client, config.fetch_interval, settings)
         .run(shutdown_requested)

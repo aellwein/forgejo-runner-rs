@@ -17,8 +17,12 @@ pub const LABELS: &str = "FORGEJO_RUNNER_LABELS";
 pub const FETCH_INTERVAL: &str = "FORGEJO_RUNNER_FETCH_INTERVAL";
 pub const WORK_DIR: &str = "FORGEJO_RUNNER_WORK_DIR";
 pub const TIMEOUT: &str = "FORGEJO_RUNNER_TIMEOUT";
+pub const ENGINE: &str = "FORGEJO_RUNNER_DOCKER_HOST";
+/// What other tools use, so it counts if `ENGINE` is not set.
+pub const DOCKER_HOST: &str = "DOCKER_HOST";
 
 const DEFAULT_FETCH_INTERVAL: Duration = Duration::from_secs(2);
+const DEFAULT_ENGINE: &str = "unix:///var/run/docker.sock";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// The address of a Forgejo instance: an http or https URL with a host.
@@ -88,6 +92,8 @@ pub struct Config {
     pub work_dir: PathBuf,
     /// The longest a job may run.
     pub timeout: Duration,
+    /// The socket of the container engine.
+    pub engine: PathBuf,
 }
 
 #[derive(Debug, Error)]
@@ -108,6 +114,8 @@ pub enum ConfigError {
     Seconds(&'static str),
     #[error("{WORK_DIR} must be an absolute path")]
     WorkDir,
+    #[error("{ENGINE} or {DOCKER_HOST} must be the path of a socket, as `unix:///path`")]
+    Engine,
     #[error(transparent)]
     Label(#[from] LabelError),
 }
@@ -163,6 +171,13 @@ impl Config {
         if !work_dir.is_absolute() {
             return Err(ConfigError::WorkDir);
         }
+        let engine = get(ENGINE)
+            .or_else(|| get(DOCKER_HOST))
+            .unwrap_or_else(|| DEFAULT_ENGINE.to_owned());
+        let engine = PathBuf::from(engine.strip_prefix("unix://").unwrap_or(&engine));
+        if !engine.is_absolute() {
+            return Err(ConfigError::Engine);
+        }
 
         Ok(Self {
             url,
@@ -172,6 +187,7 @@ impl Config {
             fetch_interval,
             work_dir,
             timeout,
+            engine,
         })
     }
 }
@@ -247,6 +263,22 @@ mod tests {
         assert!(matches!(
             load(&[(WORK_DIR, "work")]),
             Err(ConfigError::WorkDir)
+        ));
+    }
+
+    #[test]
+    fn finds_the_socket_of_the_engine() {
+        let engine = |values: &[(&str, &str)]| load(values).map(|config| config.engine);
+        let path = |path: &str| PathBuf::from(path);
+        assert_eq!(engine(&[]).unwrap(), path("/var/run/docker.sock"));
+        assert_eq!(engine(&[(DOCKER_HOST, "unix:///a")]).unwrap(), path("/a"));
+        assert_eq!(
+            engine(&[(DOCKER_HOST, "unix:///a"), (ENGINE, "/b")]).unwrap(),
+            path("/b")
+        );
+        assert!(matches!(
+            engine(&[(ENGINE, "tcp://localhost:2375")]),
+            Err(ConfigError::Engine)
         ));
     }
 

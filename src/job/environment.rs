@@ -1,0 +1,292 @@
+//! Where the steps of a job run: on the host or in a container. It knows how to keep files and
+//! start scripts there, and nothing about steps.
+
+use std::{collections::BTreeMap, error::Error, io, iter::successors, path::Path, time::Duration};
+
+use tokio::{
+    fs::{self, DirBuilder},
+    sync::{mpsc, oneshot},
+    time,
+};
+use tracing::warn;
+
+use crate::{
+    commands,
+    engine::{Command, Engine, EngineError, Exec},
+    process::Process,
+    workflow::{Env, Shell},
+};
+
+/// How often it is asked whether a command in a container has ended.
+const POLL: Duration = Duration::from_millis(100);
+/// Where an image sets no `PATH`.
+const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+pub(super) enum Environment {
+    Host,
+    Container(Container),
+}
+
+pub(super) struct Container {
+    engine: Engine,
+    id: String,
+    has_bash: bool,
+    path: String,
+}
+
+/// A script that was started.
+pub(super) struct Running {
+    /// The lines of stdout and stderr.
+    pub(super) output: mpsc::Receiver<String>,
+    pub(super) control: Control,
+}
+
+/// Waits for and stops a script. On the host, dropping it ends what the script left running.
+pub(super) enum Control {
+    Host(Process),
+    Container {
+        succeeded: oneshot::Receiver<io::Result<bool>>,
+        engine: Engine,
+        container: String,
+    },
+}
+
+/// The message of an error and of what caused it.
+pub(super) fn describe(error: &(dyn Error + 'static)) -> String {
+    successors(Some(error), |&cause| cause.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+fn failed(error: EngineError) -> io::Error {
+    io::Error::other(describe(&error))
+}
+
+/// Runs a command in a container and waits for its exit code.
+async fn run(engine: &Engine, container: &str, arguments: &[&str]) -> Result<i64, EngineError> {
+    let arguments: Vec<String> = arguments.iter().map(|&part| part.to_owned()).collect();
+    let command = Command {
+        arguments: &arguments,
+        env: &BTreeMap::new(),
+        directory: None,
+    };
+    let Exec { id, mut output } = engine.exec(container, &command).await?;
+    while output.recv().await.is_some() {}
+    wait_for(engine, &id).await
+}
+
+async fn wait_for(engine: &Engine, exec: &str) -> Result<i64, EngineError> {
+    loop {
+        if let Some(code) = engine.exit_code(exec).await? {
+            return Ok(code);
+        }
+        time::sleep(POLL).await;
+    }
+}
+
+impl Container {
+    /// Starts the container `name` from `image`, which is pulled if the engine lacks it.
+    pub(super) async fn start(
+        engine: Engine,
+        name: &str,
+        image: &str,
+        platform: Option<&str>,
+    ) -> Result<Self, EngineError> {
+        let known = match engine.image(image).await? {
+            Some(known) => known,
+            None => {
+                engine.pull(image, platform).await?;
+                engine.image(image).await?.unwrap_or_default()
+            }
+        };
+        let path = known
+            .env
+            .iter()
+            .find_map(|line| line.strip_prefix("PATH="))
+            .unwrap_or(DEFAULT_PATH)
+            .to_owned();
+        // A runner that was killed may have left it.
+        engine.remove(name).await?;
+        let id = engine.create(name, image, platform).await?;
+        engine.start(&id).await?;
+        let has_bash = run(&engine, &id, &["/bin/sh", "-c", "command -v bash"]).await? == 0;
+        Ok(Self {
+            engine,
+            id,
+            has_bash,
+            path,
+        })
+    }
+}
+
+impl Environment {
+    /// The `PATH` of a step that sets none, to which steps add directories.
+    pub(super) fn path(&self) -> Option<String> {
+        match self {
+            Self::Host => std::env::var("PATH").ok(),
+            Self::Container(container) => Some(container.path.clone()),
+        }
+    }
+
+    /// Creates empty directories that other users of the machine cannot open.
+    pub(super) async fn create_directories(
+        &self,
+        root: &Path,
+        directories: &[&Path],
+    ) -> io::Result<()> {
+        match self {
+            Self::Host => {
+                match fs::remove_dir_all(root).await {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                    _ => {}
+                }
+                let mut builder = DirBuilder::new();
+                builder.recursive(true).mode(0o700);
+                for directory in directories {
+                    builder.create(directory).await?;
+                }
+                Ok(())
+            }
+            Self::Container(Container { engine, id, .. }) => {
+                let names: Vec<_> = directories.iter().map(|d| d.to_string_lossy()).collect();
+                let mut arguments = vec!["mkdir", "-p"];
+                arguments.extend(names.iter().map(AsRef::as_ref));
+                match run(engine, id, &arguments).await.map_err(failed)? {
+                    0 => Ok(()),
+                    code => Err(io::Error::other(format!("mkdir ended with {code}"))),
+                }
+            }
+        }
+    }
+
+    /// Writes a file that the runner fills.
+    pub(super) async fn write(&self, path: &Path, content: &str) -> io::Result<()> {
+        self.put(path, content, 0o644).await
+    }
+
+    /// Creates an empty file that a step fills, whatever user it runs as.
+    pub(super) async fn create_file(&self, path: &Path) -> io::Result<()> {
+        self.put(path, "", 0o666).await
+    }
+
+    async fn put(&self, path: &Path, content: &str, mode: u32) -> io::Result<()> {
+        match self {
+            // The directory keeps other users out, so the mode does not matter.
+            Self::Host => fs::write(path, content).await,
+            Self::Container(Container { engine, id, .. }) => engine
+                .write_file(id, path, content.as_bytes(), mode)
+                .await
+                .map_err(failed),
+        }
+    }
+
+    /// The content of a file that a step wrote, empty if there is none.
+    pub(super) async fn read(&self, path: &Path) -> io::Result<String> {
+        match self {
+            Self::Host => commands::read_file(path).await,
+            Self::Container(Container { engine, id, .. }) => {
+                let content = engine.read_file(id, path).await.map_err(failed)?;
+                String::from_utf8(content.unwrap_or_default()).map_err(io::Error::other)
+            }
+        }
+    }
+
+    /// Starts the script in `file`.
+    pub(super) async fn start(
+        &self,
+        shell: Shell,
+        file: &Path,
+        directory: &Path,
+        env: &Env,
+    ) -> io::Result<Running> {
+        match self {
+            Self::Host => {
+                let (process, output) = Process::start(shell, file, directory, env)?;
+                Ok(Running {
+                    output,
+                    control: Control::Host(process),
+                })
+            }
+            Self::Container(container) => container.run_script(shell, file, directory, env).await,
+        }
+    }
+
+    /// Removes the directory of the job, or the container that holds it.
+    pub(super) async fn remove(&self, root: &Path) -> io::Result<()> {
+        match self {
+            Self::Host => fs::remove_dir_all(root).await,
+            Self::Container(Container { engine, id, .. }) => {
+                engine.remove(id).await.map_err(failed)
+            }
+        }
+    }
+}
+
+impl Container {
+    async fn run_script(
+        &self,
+        shell: Shell,
+        file: &Path,
+        directory: &Path,
+        env: &Env,
+    ) -> io::Result<Running> {
+        let bash = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"];
+        let shell: &[&str] = match shell {
+            Shell::Bash => &bash,
+            Shell::Default if self.has_bash => &bash,
+            Shell::Default | Shell::Sh => &["sh", "-e"],
+        };
+        let mut arguments: Vec<String> = shell.iter().map(|&part| part.to_owned()).collect();
+        arguments.push(file.display().to_string());
+        let directory = directory.display().to_string();
+        let command = Command {
+            arguments: &arguments,
+            env,
+            directory: Some(&directory),
+        };
+        let Exec { id, output } = self.engine.exec(&self.id, &command).await.map_err(failed)?;
+
+        // A task of its own, so that waiting can be interrupted at any time.
+        let (sender, succeeded) = oneshot::channel();
+        let engine = self.engine.clone();
+        tokio::spawn(async move {
+            let code = wait_for(&engine, &id).await;
+            // Nobody waits any more for a script that was stopped.
+            let _ = sender.send(code.map(|code| code == 0).map_err(failed));
+        });
+        Ok(Running {
+            output,
+            control: Control::Container {
+                succeeded,
+                engine: self.engine.clone(),
+                container: self.id.clone(),
+            },
+        })
+    }
+}
+
+impl Control {
+    /// Waits for the script to end, and tells whether it succeeded.
+    pub(super) async fn wait(&mut self) -> io::Result<bool> {
+        match self {
+            Self::Host(process) => Ok(process.wait().await?.success()),
+            Self::Container { succeeded, .. } => succeeded.await.map_err(io::Error::other)?,
+        }
+    }
+
+    pub(super) async fn stop(&mut self) {
+        match self {
+            Self::Host(process) => process.stop().await,
+            // The API cannot end a single command. A restart ends all of them and keeps the
+            // files, so that steps can still clean up.
+            Self::Container {
+                engine, container, ..
+            } => {
+                if let Err(error) = engine.restart(container).await {
+                    warn!(error = %describe(&error), "cannot restart the container");
+                }
+            }
+        }
+    }
+}

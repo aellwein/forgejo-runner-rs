@@ -41,14 +41,16 @@ async fn declares_polls_and_stops_on_sigterm() {
             .await;
     }
 
-    let mut runner = Command::new(BINARY)
+    let runner = Command::new(BINARY)
         .env(config::URL, server.uri())
         .env(config::UUID, "c9e50be9-a7c3-4aee-ba35-624c4ff8c519")
         .env(config::TOKEN, "not-a-real-token")
         .env(config::LABELS, "docker")
+        // A missing engine is worth a warning, and no reason to stop.
+        .env(config::ENGINE, "/nonexistent/engine.sock")
         .env_remove(config::TOKEN_FILE)
         .env_remove(config::FETCH_INTERVAL)
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let polling = async {
@@ -65,9 +67,15 @@ async fn declares_polls_and_stops_on_sigterm() {
         .args(["-TERM", &runner.id().to_string()])
         .status()
         .unwrap();
-    let status = runner.wait().unwrap();
+    let output = runner.wait_with_output().unwrap();
+    let status = output.status;
+    let logged = String::from_utf8_lossy(&output.stderr);
 
     started.unwrap();
     assert!(signalled.success());
     assert!(status.success(), "{status}");
+    assert!(
+        logged.contains("the container engine is not there"),
+        "{logged}"
+    );
 }

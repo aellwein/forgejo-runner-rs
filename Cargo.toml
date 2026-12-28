@@ -10,6 +10,9 @@ publish = false
 [dependencies]
 anyhow = "=1.0.105"
 bytes = "=1.12.2"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", features = ["client", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
 prost = "=0.14.6"
 prost-types = "=0.14.6"
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "system-proxy"] }
@@ -18,8 +21,9 @@ rustls-graviola = "=0.4.6"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde-saphyr = "=3.2.0"
 serde_json = "=1.0.157"
+tar = { version = "=0.4.47", default-features = false }
 thiserror = "=2.0.27"
-tokio = { version = "=1.55.1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "process", "io-util", "fs"] }
+tokio = { version = "=1.55.1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "process", "io-util", "fs", "net"] }
 tracing = "=0.1.45"
 tracing-subscriber = { version = "=0.3.24", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 url = "=2.5.9"
@@ -30,7 +34,8 @@ prost-build = "=0.14.6"
 protox = "=0.10.0"
 
 [dev-dependencies]
-serde_json = "=1.0.157"
+# Lets tests pause the clock.
+tokio = { version = "=1.55.1", features = ["test-util"] }
 wiremock = "=0.6.5"
 
 [lints.rust]

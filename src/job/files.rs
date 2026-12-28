@@ -1,14 +1,9 @@
 //! The files through which a step talks to the runner.
 
+use crate::{commands::parse_env, job::environment::Environment, workflow::Env};
 use std::{
     io,
     path::{Path, PathBuf},
-};
-use tokio::fs;
-
-use crate::{
-    commands::{self, parse_env},
-    workflow::Env,
 };
 
 pub(super) struct StepFiles {
@@ -36,13 +31,13 @@ impl StepFiles {
     }
 
     /// Creates the files and names them in `env`.
-    pub(super) async fn create(&self, env: &mut Env) -> io::Result<()> {
+    pub(super) async fn create(&self, env: &mut Env, environment: &Environment) -> io::Result<()> {
         for (name, path) in [
             ("ENV", &self.env),
             ("OUTPUT", &self.output),
             ("PATH", &self.path),
         ] {
-            fs::write(path, "").await?;
+            environment.create_file(path).await?;
             for prefix in ["GITHUB", "FORGEJO"] {
                 env.insert(format!("{prefix}_{name}"), path.display().to_string());
             }
@@ -50,11 +45,11 @@ impl StepFiles {
         Ok(())
     }
 
-    pub(super) async fn read(&self) -> io::Result<Written> {
+    pub(super) async fn read(&self, environment: &Environment) -> io::Result<Written> {
         let parse = |text: String| parse_env(&text).map_err(io::Error::other);
-        let env = parse(commands::read_file(&self.env).await?)?;
-        let outputs = parse(commands::read_file(&self.output).await?)?;
-        let paths = commands::read_file(&self.path).await?;
+        let env = parse(environment.read(&self.env).await?)?;
+        let outputs = parse(environment.read(&self.output).await?)?;
+        let paths = environment.read(&self.path).await?;
         Ok(Written {
             env,
             outputs: outputs.into_iter().collect(),

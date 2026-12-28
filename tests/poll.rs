@@ -36,6 +36,8 @@ fn poller(server: &MockServer) -> Poller {
         work_dir: config.work_dir.clone(),
         timeout: config.timeout,
         report_interval: Duration::from_secs(1),
+        engine: config.engine.clone(),
+        runner: config.uuid,
     };
     Poller::new(
         Client::new(&config).unwrap(),

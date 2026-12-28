@@ -1,37 +1,41 @@
-//! The directory of a running job, which only the runner can open, and what is in it.
+//! The layout of the directory of a running job, on the host or in its container.
 
 use std::{
     io,
     path::{Path, PathBuf},
 };
-use tokio::{fs, fs::DirBuilder};
 
 use serde_json::{Map, Value};
 
-use crate::{job::files::StepFiles, workflow::Env};
+use crate::{
+    job::{environment::Environment, files::StepFiles},
+    workflow::Env,
+};
 
 pub(super) struct Directories {
     root: PathBuf,
 }
 
 impl Directories {
-    /// Creates an empty directory with the workspace and the file of the event in it.
-    pub(super) async fn create(root: PathBuf, event: &Value) -> io::Result<Self> {
-        match fs::remove_dir_all(&root).await {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
+    /// Creates the directory with the workspace and the file of the event in it.
+    pub(super) async fn create(
+        root: PathBuf,
+        event: &Value,
+        environment: &Environment,
+    ) -> io::Result<Self> {
         let directories = Self { root };
-        let mut builder = DirBuilder::new();
-        builder.recursive(true).mode(0o700);
-        builder.create(directories.workspace()).await?;
-        builder.create(directories.temp()).await?;
-        fs::write(directories.event(), event.to_string()).await?;
+        let (workspace, temp) = (directories.workspace(), directories.temp());
+        environment
+            .create_directories(&directories.root, &[&workspace, &temp])
+            .await?;
+        environment
+            .write(&directories.event(), &event.to_string())
+            .await?;
         Ok(directories)
     }
 
-    pub(super) async fn remove(&self) -> io::Result<()> {
-        fs::remove_dir_all(&self.root).await
+    pub(super) fn root(&self) -> &Path {
+        &self.root
     }
 
     pub(super) fn workspace(&self) -> PathBuf {
@@ -52,7 +56,7 @@ impl Directories {
     }
 
     pub(super) fn files(&self, index: usize) -> StepFiles {
-        StepFiles::new(Path::new(&self.root), index)
+        StepFiles::new(&self.root, index)
     }
 
     /// Tells the steps and the expressions where things are.

@@ -1,154 +1,24 @@
 //! Runs jobs with real shell scripts on the host, against a server that records the reports.
 
+mod common;
+
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
     time::{Duration, Instant},
 };
 
-use forgejo_runner::{
-    client::Client,
-    config::{self, Config},
-    job::Settings,
-    poll::Poller,
-    proto::runner::{
-        FetchTaskResponse, Result as TaskResult, Task, TaskNeed, TaskState, UpdateLogRequest,
-        UpdateLogResponse, UpdateTaskRequest, UpdateTaskResponse,
-    },
-};
-use prost::Message;
+use common::{Report, run_task};
+use forgejo_runner::proto::runner::{Result as TaskResult, Task, TaskNeed};
 use prost_types::{Struct, Value, value::Kind};
-use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
 
-const FETCH: &str = "/api/actions/runner.v1.RunnerService/FetchTask";
-const LOG: &str = "/api/actions/runner.v1.RunnerService/UpdateLog";
-const UPDATE: &str = "/api/actions/runner.v1.RunnerService/UpdateTask";
-
-struct Report {
-    lines: Vec<String>,
-    state: TaskState,
-    work_dir: PathBuf,
-    outputs: BTreeMap<String, String>,
-}
-
-impl Report {
-    fn result(&self) -> TaskResult {
-        self.state.result()
-    }
-
-    fn steps(&self) -> Vec<TaskResult> {
-        self.state.steps.iter().map(|step| step.result()).collect()
-    }
-
-    /// The lines that the step `index` wrote.
-    fn log_of(&self, index: usize) -> &[String] {
-        let step = &self.state.steps[index];
-        let start = usize::try_from(step.log_index).unwrap();
-        &self.lines[start..start + usize::try_from(step.log_length).unwrap()]
-    }
-}
-
-fn protobuf(message: &impl Message) -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_bytes(message.encode_to_vec())
-}
+/// No test on the host needs a container engine, and none shall find one.
+const NO_ENGINE: (&str, &str) = ("none", "/nonexistent/engine.sock");
 
 /// Runs the job `job`, written as the body of a YAML mapping, and returns what was reported.
 /// The server answers reports of the running task with `server_result`.
 async fn run_job(name: &str, job: &str, timeout: Duration, server_result: TaskResult) -> Report {
-    run_task(name, job, timeout, server_result, Task::default()).await
-}
-
-/// Like `run_job`, for a task that carries `task` besides its workflow.
-async fn run_task(
-    name: &str,
-    job: &str,
-    timeout: Duration,
-    server_result: TaskResult,
-    task: Task,
-) -> Report {
-    let server = MockServer::start().await;
-    let payload = format!("on: push\njobs:\n  test:\n{job}");
-    let task = Task {
-        id: 7,
-        workflow_payload: Some(payload.into()),
-        ..task
-    };
-    Mock::given(path(FETCH))
-        .respond_with(protobuf(&FetchTaskResponse {
-            task: Some(task),
-            ..FetchTaskResponse::default()
-        }))
-        .mount(&server)
-        .await;
-    Mock::given(path(LOG))
-        .respond_with(|request: &Request| {
-            let sent = UpdateLogRequest::decode(request.body.as_slice()).unwrap();
-            protobuf(&UpdateLogResponse {
-                ack_index: sent.index + i64::try_from(sent.rows.len()).unwrap(),
-            })
-        })
-        .mount(&server)
-        .await;
-    Mock::given(path(UPDATE))
-        .respond_with(protobuf(&UpdateTaskResponse {
-            state: Some(TaskState {
-                result: server_result.into(),
-                ..TaskState::default()
-            }),
-            ..UpdateTaskResponse::default()
-        }))
-        .mount(&server)
-        .await;
-
-    let work_dir = std::env::temp_dir().join(format!("runner-test-{name}-{}", std::process::id()));
-    let config = Config::load(|variable| {
-        Some(match variable {
-            config::URL => server.uri(),
-            config::UUID => "c9e50be9-a7c3-4aee-ba35-624c4ff8c519".to_owned(),
-            config::TOKEN => "not-a-real-token".to_owned(),
-            config::LABELS => "test:host,boxed:docker".to_owned(),
-            _ => return None,
-        })
-    })
-    .unwrap();
-    let settings = Settings {
-        labels: config.labels.clone(),
-        work_dir: work_dir.clone(),
-        timeout,
-        report_interval: Duration::from_millis(50),
-    };
-    let mut poller = Poller::new(
-        Client::new(&config).unwrap(),
-        Duration::from_millis(1),
-        settings,
-    );
-    assert!(poller.poll_once().await.unwrap());
-
-    let requests = server.received_requests().await.unwrap();
-    let mut lines = Vec::new();
-    for request in requests.iter().filter(|request| request.url.path() == LOG) {
-        let sent = UpdateLogRequest::decode(request.body.as_slice()).unwrap();
-        lines.truncate(usize::try_from(sent.index).unwrap());
-        lines.extend(sent.rows.into_iter().map(|row| row.content));
-    }
-    let state = requests
-        .iter()
-        .rfind(|request| request.url.path() == UPDATE)
-        .map(|request| UpdateTaskRequest::decode(request.body.as_slice()).unwrap())
-        .and_then(|request| request.state)
-        .unwrap();
-    let outputs = requests
-        .iter()
-        .rfind(|request| request.url.path() == UPDATE)
-        .map(|request| UpdateTaskRequest::decode(request.body.as_slice()).unwrap())
-        .unwrap()
-        .outputs;
-    Report {
-        lines,
-        state,
-        work_dir,
-        outputs: outputs.into_iter().collect(),
-    }
+    let task = Task::default();
+    run_task(name, job, timeout, server_result, task, NO_ENGINE).await
 }
 
 async fn run(name: &str, job: &str) -> Report {
@@ -391,7 +261,7 @@ async fn fails_a_job_it_cannot_run() {
         (
             "container",
             "    runs-on: boxed\n    steps: [{ run: x }]\n",
-            "asks for a container",
+            "Cannot start the container: cannot connect to the container engine",
         ),
         (
             "label",
@@ -456,6 +326,7 @@ async fn run_with_contexts(name: &str, job: &str) -> Report {
         Duration::from_secs(30),
         TaskResult::Unspecified,
         task_with_contexts(),
+        NO_ENGINE,
     )
     .await
 }
@@ -610,6 +481,7 @@ async fn skips_a_job_that_needs_a_skipped_job() {
             Duration::from_secs(30),
             TaskResult::Unspecified,
             task.clone(),
+            NO_ENGINE,
         )
         .await;
         assert_eq!(report.result(), expected, "{condition}");
@@ -652,5 +524,76 @@ async fn fails_where_an_expression_is_wrong() {
             .lines
             .iter()
             .any(|line| line.starts_with("Cannot set the output"))
+    );
+}
+
+#[tokio::test]
+async fn gives_up_on_an_engine_that_does_not_answer() {
+    let socket = std::env::temp_dir().join(format!("silent-engine-{}", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+    // Connections are accepted by the system, and nobody reads them.
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let job = "    runs-on: boxed\n    steps: [{ run: 'true' }]\n";
+    let engine = ("image", socket.to_str().unwrap());
+
+    let report = run_task(
+        "silent",
+        job,
+        Duration::from_secs(1),
+        TaskResult::Unspecified,
+        Task::default(),
+        engine,
+    )
+    .await;
+
+    assert_eq!(report.result(), TaskResult::Failure);
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|line| line.starts_with("Timed out while starting"))
+    );
+}
+
+#[tokio::test]
+async fn knows_that_a_needed_job_failed() {
+    let mut task = task_with_contexts();
+    task.needs.get_mut("build").unwrap().result = TaskResult::Failure.into();
+    let job = r#"    runs-on: test
+    if: failure()
+    steps:
+      - run: 'true'
+        id: skipped
+        if: false
+      - run: echo "${{ steps.skipped.outcome }}"
+"#;
+
+    let report = run_task(
+        "needs-failed",
+        job,
+        Duration::from_secs(30),
+        TaskResult::Unspecified,
+        task,
+        NO_ENGINE,
+    )
+    .await;
+
+    assert_eq!(report.log_of(1), ["skipped"]);
+}
+
+#[tokio::test]
+async fn says_that_a_condition_of_a_job_is_wrong() {
+    let report = run(
+        "bad-condition",
+        "    runs-on: test\n    if: '1 +'\n    steps: [{ run: 'true' }]\n",
+    )
+    .await;
+
+    assert_eq!(report.result(), TaskResult::Failure);
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|line| line.starts_with("Cannot run this job"))
     );
 }
