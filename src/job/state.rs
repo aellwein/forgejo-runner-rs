@@ -9,9 +9,13 @@ use std::mem;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    action::{Composite, Container, Runs, Uses},
+    action::{Composite, Container, Runs, Source, Uses},
     expression::{ExpressionError, Scope, Status},
-    job::{actions::Used, files::Written, program::Code},
+    job::{
+        actions::Used,
+        files::Written,
+        program::{Code, Picture},
+    },
     report::{Outcome, Reporter},
     workflow::{Env, Job, Run, Step},
 };
@@ -136,6 +140,7 @@ fn split(line: &str) -> Result<Vec<String>, ExpressionError> {
 /// What a step runs in the container of its action. It is asked only for the phases for which the
 /// action has something.
 fn container_code(
+    used: &Used,
     container: &Container,
     phase: Phase,
     inputs: &Env,
@@ -169,7 +174,14 @@ fn container_code(
             .collect::<Result<_, _>>()?,
     };
     Ok(Code::Container {
-        image: container.image.name().to_owned(),
+        image: match &container.image {
+            Source::Image(image) => Picture::Ready(image.name().to_owned()),
+            Source::Dockerfile(path) => Picture::Built {
+                directory: used.directory.clone(),
+                dockerfile: path.clone(),
+                action: used.uses.to_string(),
+            },
+        },
         entrypoint,
         arguments,
     })
@@ -306,7 +318,8 @@ impl State {
                     }),
                     Runs::Container(container) => {
                         show_action(&mut env, used, &inputs, saved);
-                        let code = container_code(container, phase, &inputs, &mut env, &scope)?;
+                        let code =
+                            container_code(used, container, phase, &inputs, &mut env, &scope)?;
                         Work::Program(code)
                     }
                     Runs::Node(node) => {

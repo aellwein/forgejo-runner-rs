@@ -26,6 +26,19 @@ use crate::{
     workflow::{Env, Shell},
 };
 
+/// The image of a Docker action.
+pub(super) enum Picture {
+    /// The engine has it or can pull it.
+    Ready(String),
+    /// It is built from a `Dockerfile` in the directory of the action.
+    Built {
+        directory: PathBuf,
+        dockerfile: String,
+        /// Names the image.
+        action: String,
+    },
+}
+
 pub(super) enum Code {
     Script {
         text: String,
@@ -36,7 +49,7 @@ pub(super) enum Code {
     Node { file: PathBuf },
     /// The image of a Docker action.
     Container {
-        image: String,
+        image: Picture,
         entrypoint: Option<String>,
         arguments: Vec<String>,
     },

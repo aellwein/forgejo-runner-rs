@@ -10,11 +10,12 @@ use tokio::{sync::oneshot, time};
 use tracing::warn;
 
 use crate::{
-    engine::{Engine, EngineError, Share, Spec},
+    engine::{Build, Building, Engine, EngineError, Share, Spec},
     job::{
         Limits, Place,
         environment::{Container, Control, Environment, Running, describe},
         meanwhile,
+        program::Picture,
         script::{self, End, Script},
     },
     report::{Outcome, Reporter},
@@ -25,7 +26,7 @@ use crate::{
 pub(super) struct Action<'a> {
     /// The place of the step, which names the container.
     pub(super) id: &'a str,
-    pub(super) image: &'a str,
+    pub(super) image: &'a Picture,
     pub(super) entrypoint: Option<&'a str>,
     pub(super) arguments: &'a [String],
     pub(super) env: Env,
@@ -35,10 +36,11 @@ pub(super) struct Action<'a> {
 async fn start(
     engine: &Engine,
     name: &str,
+    image: &str,
     action: &Action<'_>,
     place: &Place,
 ) -> Result<Running, EngineError> {
-    Container::image(engine, action.image, None).await?;
+    Container::image(engine, image, None).await?;
     let root = place.directories.root().display().to_string();
     let workspace = place.directories.workspace().display().to_string();
     let entrypoint = action.entrypoint.map(|entrypoint| [entrypoint.to_owned()]);
@@ -46,7 +48,7 @@ async fn start(
     // The image has a `PATH` of its own, and that of the job means nothing in it.
     env.remove("PATH");
     let spec = Spec {
-        image: action.image,
+        image,
         entrypoint: entrypoint.as_ref().map(<[String; 1]>::as_slice),
         arguments: action.arguments,
         env: &env,
@@ -81,6 +83,39 @@ async fn start(
     })
 }
 
+/// The tag of the image of `action`: one for each, so that the engine keeps no more than it needs
+/// to build it again quickly.
+fn tag(images: &str, action: &str) -> String {
+    let name: String = action
+        .chars()
+        .map(|c| match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '.' | '-' => c,
+            _ => '_',
+        })
+        .collect();
+    // A tag is at most 128 characters long and does not start with a dot.
+    let kept = &name[name.len().saturating_sub(126)..];
+    format!("{images}:a-{kept}")
+}
+
+/// Builds the image of an action, which is logged and takes of the time of the step.
+async fn build(
+    script: Script,
+    build: Build,
+    place: &Place,
+    finished: &mut Vec<Control>,
+    reporter: &mut Reporter<'_>,
+) -> io::Result<End> {
+    let Building { output, succeeded } = place.engine.build(build);
+    let running = Running {
+        output,
+        control: Control::Build(succeeded),
+    };
+    // What a build writes is not for the action to keep.
+    let mut ignored = Env::new();
+    script::run(script, running, finished, &mut ignored, reporter).await
+}
+
 /// Runs `action` to its end as `script` says, and removes its container.
 pub(super) async fn run(
     action: Action<'_>,
@@ -90,12 +125,31 @@ pub(super) async fn run(
     saved: &mut Env,
     reporter: &mut Reporter<'_>,
 ) -> io::Result<End> {
+    let image = match action.image {
+        Picture::Ready(image) => image.clone(),
+        Picture::Built {
+            directory,
+            dockerfile,
+            action: named,
+        } => {
+            let tag = tag(&place.images, named);
+            let wanted = Build {
+                tag: tag.clone(),
+                dockerfile: dockerfile.clone(),
+                context: place.environment.pack(directory).await?,
+            };
+            match build(script, wanted, place, finished, reporter).await? {
+                End::Succeeded => tag,
+                end => return Ok(end),
+            }
+        }
+    };
     let name = format!("{}-step-{}", place.name, action.id);
     let limits = Limits {
         deadline: script.deadline,
         report_interval: script.report_interval,
     };
-    let starting = start(&place.engine, &name, &action, place);
+    let starting = start(&place.engine, &name, &image, &action, place);
     // Pulling the image can take long.
     let started = if script.cancellable {
         meanwhile(starting, limits, "starting the container", reporter).await
@@ -113,4 +167,16 @@ pub(super) async fn run(
         warn!(error = %describe(&error), "cannot remove the container of the action");
     }
     end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_an_image_after_its_action() {
+        assert_eq!(tag("r", "tools/a@v1"), "r:a-tools_a_v1");
+        assert_eq!(tag("r", "./x y"), "r:a-._x_y");
+        assert_eq!(tag("r", &"x".repeat(500)).len(), "r:".len() + 128);
+    }
 }

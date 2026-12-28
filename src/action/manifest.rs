@@ -10,7 +10,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
-    action::Image,
+    action::{Image, uses::is_inside},
     workflow::{RawStep, Step, WorkflowError},
 };
 
@@ -34,10 +34,18 @@ pub struct Composite {
     pub outputs: BTreeMap<String, String>,
 }
 
+/// Where the image of a Docker action comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Image(Image),
+    /// The path of a `Dockerfile` in the directory of the action.
+    Dockerfile(String),
+}
+
 /// The container of a Docker action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Container {
-    pub image: Image,
+    pub image: Source,
     /// Runs instead of the entrypoint of the image.
     pub entrypoint: Option<String>,
     /// May hold expressions, which see the inputs.
@@ -79,8 +87,6 @@ pub enum ManifestError {
     Yaml(#[from] Box<serde_saphyr::Error>),
     #[error("actions that run with {0:?} are not supported yet")]
     Unsupported(String),
-    #[error("actions built from a Dockerfile are not supported yet")]
-    Dockerfile,
     #[error("`action.yml` has no `runs.image` that can be used")]
     NoImage,
     #[error("`action.yml` has no `runs.main`")]
@@ -129,11 +135,14 @@ struct RawRuns {
 
 fn container(runs: RawRuns) -> Result<Runs, ManifestError> {
     let image = runs.image.ok_or(ManifestError::NoImage)?;
-    if !image.starts_with("docker://") {
-        return Err(ManifestError::Dockerfile);
-    }
+    let source = if image.starts_with("docker://") {
+        Image::parse(&image).map(Source::Image)
+    } else {
+        let path = image.strip_prefix("./").unwrap_or(&image);
+        is_inside(path).then(|| Source::Dockerfile(path.to_owned()))
+    };
     Ok(Runs::Container(Container {
-        image: Image::parse(&image).ok_or(ManifestError::NoImage)?,
+        image: source.ok_or(ManifestError::NoImage)?,
         entrypoint: runs.entrypoint,
         args: runs.args,
         env: runs.env,
@@ -260,7 +269,7 @@ runs:
         )
         .unwrap();
         let expected = Container {
-            image: Image::parse("docker://alpine:3").unwrap(),
+            image: Source::Image(Image::parse("docker://alpine:3").unwrap()),
             entrypoint: Some("/run.sh".to_owned()),
             args: vec!["${{ inputs.who }}".to_owned(), "two".to_owned()],
             env: [("A".to_owned(), "b".to_owned())].into(),
@@ -270,18 +279,24 @@ runs:
             post_if: None,
         };
         assert_eq!(manifest.runs, Runs::Container(expected));
-        for (image, expected) in [
-            ("Dockerfile", "a Dockerfile"),
-            ("'docker://'", "runs.image"),
-        ] {
+        for image in ["Dockerfile", "./Dockerfile"] {
             let text = format!("runs: {{ using: docker, image: {image} }}");
-            let error = Manifest::parse(&text).unwrap_err().to_string();
-            assert!(error.contains(expected), "{error}");
+            let runs = Manifest::parse(&text).unwrap().runs;
+            assert!(matches!(
+                runs,
+                Runs::Container(Container { image: Source::Dockerfile(path), .. })
+                    if path == "Dockerfile"
+            ));
         }
-        assert!(matches!(
-            Manifest::parse("runs: { using: docker }"),
-            Err(ManifestError::NoImage)
-        ));
+        for runs in [
+            "using: docker",
+            "using: docker, image: 'docker://'",
+            "using: docker, image: ../Dockerfile",
+            "using: docker, image: /Dockerfile",
+        ] {
+            let error = Manifest::parse(&format!("runs: {{ {runs} }}"));
+            assert!(matches!(error, Err(ManifestError::NoImage)), "{runs}");
+        }
     }
 
     #[test]

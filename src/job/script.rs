@@ -22,6 +22,7 @@ use crate::{
 const QUIET: Duration = Duration::from_millis(500);
 const DRAIN: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy)]
 pub(super) struct Script {
     pub(super) deadline: Instant,
     /// Whether a cancellation of the job stops it.
