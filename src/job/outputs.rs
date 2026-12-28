@@ -1,3 +1,7 @@
+// forgejo-runner-rs, a Forgejo Actions runner written in Rust
+// Copyright (c) 2026, Alexander Ellwein
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The outputs that a job passes on to the jobs that need it.
 
 use std::collections::BTreeMap;

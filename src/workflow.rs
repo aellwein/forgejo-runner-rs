@@ -1,3 +1,7 @@
+// forgejo-runner-rs, a Forgejo Actions runner written in Rust
+// Copyright (c) 2026, Alexander Ellwein
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The job of a task, parsed from its workflow. Only what can be run faithfully is accepted:
 //! anything else is an error, so that no condition or setting is silently ignored.
 

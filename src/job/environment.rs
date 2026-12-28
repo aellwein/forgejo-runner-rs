@@ -1,3 +1,7 @@
+// forgejo-runner-rs, a Forgejo Actions runner written in Rust
+// Copyright (c) 2026, Alexander Ellwein
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Where the steps of a job run: on the host or in a container. It knows how to keep files and
 //! start scripts there, and nothing about steps.
 

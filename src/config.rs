@@ -1,3 +1,7 @@
+// forgejo-runner-rs, a Forgejo Actions runner written in Rust
+// Copyright (c) 2026, Alexander Ellwein
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Configuration from environment variables, such as those filled from a Kubernetes secret.
 
 use std::{env, fmt, fs, io, path::PathBuf, str::FromStr, time::Duration};

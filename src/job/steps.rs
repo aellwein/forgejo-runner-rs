@@ -1,3 +1,7 @@
+// forgejo-runner-rs, a Forgejo Actions runner written in Rust
+// Copyright (c) 2026, Alexander Ellwein
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Runs the steps of a job in order, with what their actions run before and after them, and
 //! decides what each one and the job come to. The steps of composite actions are run here too,
 //! one level at a time: see [`composite`](super::composite).

@@ -1,3 +1,7 @@
+// forgejo-runner-rs, a Forgejo Actions runner written in Rust
+// Copyright (c) 2026, Alexander Ellwein
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The steps of a composite action, run as a level of their own: with their own `steps` and
 //! `inputs`, and status functions that ask about them alone.
 

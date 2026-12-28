@@ -1,3 +1,7 @@
+// forgejo-runner-rs, a Forgejo Actions runner written in Rust
+// Copyright (c) 2026, Alexander Ellwein
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The expression language of workflows: `${{ … }}` in values and the conditions of `if`.
 //!
 //! Values are those of JSON. Comparisons of different types compare as numbers, and strings

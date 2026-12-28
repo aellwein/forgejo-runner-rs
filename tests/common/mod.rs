@@ -1,3 +1,7 @@
+// forgejo-runner-rs, a Forgejo Actions runner written in Rust
+// Copyright (c) 2026, Alexander Ellwein
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Runs one job against a server that records what is reported.
 
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};

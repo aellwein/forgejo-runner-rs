@@ -1,3 +1,7 @@
+// forgejo-runner-rs, a Forgejo Actions runner written in Rust
+// Copyright (c) 2026, Alexander Ellwein
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Being the first process, as in a container without an init.
 //!
 //! The first process inherits every process whose parent ends before it, and has to wait for
