@@ -1149,7 +1149,7 @@ async fn says_how_a_docker_action_failed() {
     assert_eq!(report.result(), TaskResult::Failure, "{:?}", report.lines);
     assert_eq!(report.steps(), [TaskResult::Failure; 5]);
     assert_logged(&report, "unclosed quote");
-    assert_logged(&report, "`hashFiles` is not supported yet");
+    assert_logged(&report, "wrong arguments for `hashFiles`");
     assert_logged(&report, "localhost:1/none:1");
     assert_logged(&report, "Timed out");
 }

@@ -46,6 +46,7 @@ pub(super) fn job(
     let scope = Scope {
         contexts,
         status: status_of_needs(task),
+        hashes: None,
     };
     let runs = scope.condition(job.condition.as_deref());
     if !runs.map_err(|error| cannot(&error))? {

@@ -13,6 +13,8 @@ mod lexer;
 mod parser;
 mod value;
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value};
 use thiserror::Error;
 
@@ -30,6 +32,11 @@ pub enum ExpressionError {
     Context(String),
     #[error("the function `{0}` is not supported yet")]
     Function(String),
+    /// The hash of these patterns has to be taken before the expression can be evaluated.
+    #[error("`hashFiles` is not available here")]
+    Unhashed(Vec<String>),
+    #[error("cannot hash the files: {0}")]
+    Hashing(String),
     #[error("wrong arguments for `{0}`")]
     Arguments(String),
     #[error("unclosed quote in {0:?}")]
@@ -47,9 +54,15 @@ pub enum Status {
 }
 
 /// What an expression can see. It holds secrets, so it has no `Debug`.
+/// The results of `hashFiles`, by its patterns.
+pub type Hashes = BTreeMap<Vec<String>, String>;
+
 pub struct Scope<'a> {
     pub contexts: &'a Map<String, Value>,
     pub status: Status,
+    /// What `hashFiles` comes to for the patterns that have been asked for. `None` where it
+    /// cannot be used.
+    pub hashes: Option<&'a Hashes>,
 }
 
 fn syntax(message: impl Into<String>) -> ExpressionError {
@@ -134,6 +147,7 @@ mod tests {
         let scope = Scope {
             contexts: &contexts,
             status: Status::Success,
+            hashes: None,
         };
         scope.interpolate(&format!("${{{{ {expression} }}}}"))
     }
@@ -225,7 +239,15 @@ mod tests {
         );
         assert_eq!(
             eval("hashFiles('a')"),
-            Err(ExpressionError::Function("hashFiles".to_owned()))
+            Err(ExpressionError::Unhashed(vec!["a".to_owned()]))
+        );
+        assert_eq!(
+            eval("hashFiles()"),
+            Err(ExpressionError::Arguments("hashFiles".to_owned()))
+        );
+        assert_eq!(
+            eval("toYaml('a')"),
+            Err(ExpressionError::Function("toYaml".to_owned()))
         );
         let deep = "!".repeat(10_000);
         assert!(eval(&format!("{deep}true")).is_err());
@@ -237,6 +259,7 @@ mod tests {
         let scope = Scope {
             contexts: &contexts,
             status: Status::Success,
+            hashes: None,
         };
         assert_eq!(
             scope.interpolate("a ${{ 1 }} b ${{'2'}}}} c"),
@@ -251,6 +274,7 @@ mod tests {
         let at = |status| Scope {
             contexts: &contexts,
             status,
+            hashes: None,
         };
         for (condition, succeeding, failed) in [
             (None, true, false),

@@ -6,9 +6,11 @@
 A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner written in Rust, rewritten
 from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
-**Status:** it runs `run` steps and JavaScript, composite and Docker actions on the host or in a
-container, with `if`, matrices, service containers, expressions and secrets. A job that needs anything
-else, such as a reusable workflow, fails and says why.
+**Status:** it runs `run` steps and JavaScript, composite and Docker actions on the host or in a container,
+with `if`, expressions, `hashFiles`, matrices, service containers, step summaries, artifacts, cache and
+secrets. Reusable workflows, `container` of a job and some other workflow syntax are not supported yet, see
+the [roadmap](#roadmap). A job that needs them fails and says why. It has not been tested thoroughly against
+a live Forgejo instance yet.
 
 ## Scope
 
@@ -84,6 +86,8 @@ The runner fetches over HTTP itself and needs no `git` for that.
   sent in clear text.
 - `pre`, `main` and `post` run with `pre-if` and `post-if`.
 - Actions are fetched anew for every job.
+- `hashFiles` works in steps, with the hashes that GitHub computes. In a job in a container it needs
+  `find` and `sha256sum` in the image. `--follow-symbolic-links` is not supported.
 - What a step writes to `GITHUB_STEP_SUMMARY` is sent to Forgejo, which shows it if it can: at most 1 MiB
   per step.
 - Artifacts are stored by Forgejo: every step gets the URLs and the token of the job in the `ACTIONS_*`
@@ -210,8 +214,34 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] Cache
 - [x] Matrix
 - [x] Service containers
+- [x] Step summaries
+- [x] `hashFiles`
+
+Workflow syntax:
+
+- [ ] `container` of a job
+- [ ] `enable-openid-connect`
 - [ ] Reusable workflows
-- [ ] The rest of the workflow syntax
+- [ ] Shells other than `bash` and `sh`
+- [ ] Expressions in `continue-on-error`, `timeout-minutes` and as a whole `env`
+- [ ] The `case` function
+- [ ] `volumes`, `credentials` and more `options` of containers
+
+Runner:
+
+- [ ] Several jobs at once
+- [ ] Variables for all jobs
+- [ ] A time limit for running jobs at shutdown
+- [ ] Settings for containers: network, privileged, options, allowed volumes, forced pulls
+- [ ] Ephemeral runners and running a single job
+- [ ] Several Forgejo connections
+- [ ] An external cache server
+- [ ] Instances with certificates that cannot be verified
+
+Releases:
+
+- [ ] A Helm chart, published to an OCI registry
+- [ ] Publishing to crates.io, with approval
 
 ## Development
 

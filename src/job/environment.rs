@@ -361,6 +361,28 @@ impl Environment {
 }
 
 impl Container {
+    /// Runs a command in `directory` to its end, and returns its exit code and what it wrote.
+    pub(super) async fn output(
+        &self,
+        arguments: &[String],
+        directory: &Path,
+    ) -> io::Result<(i64, Vec<String>)> {
+        let directory = directory.display().to_string();
+        let command = Command {
+            arguments,
+            env: &BTreeMap::new(),
+            directory: Some(&directory),
+            user: None,
+        };
+        let mut exec = self.engine.exec(&self.id, &command).await.map_err(failed)?;
+        let mut lines = Vec::new();
+        while let Some(line) = exec.output.recv().await {
+            lines.push(line);
+        }
+        let code = wait_for(&self.engine, &exec.id).await.map_err(failed)?;
+        Ok((code, lines))
+    }
+
     async fn exec(&self, program: Program<'_>, directory: &Path, env: &Env) -> io::Result<Running> {
         let bash = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"];
         let (command, file): (&[&str], _) = match program {
