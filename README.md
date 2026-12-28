@@ -20,6 +20,18 @@ and says why.
 - Configuration comes from the environment. Create the runner in Forgejo and pass its UUID and token.
 - No Gitea compatibility, no LXC, no `register` command and no `.runner` file.
 
+## Container image
+
+Each release publishes `ghcr.io/aellwein/forgejo-runner-rs` for amd64 and arm64. It holds the binary
+and CA certificates, without a shell or `node`: it runs jobs in containers, given the engine socket, as
+user 65532. For `host` labels, copy the binary into an image of your own:
+
+```dockerfile
+COPY --from=ghcr.io/aellwein/forgejo-runner-rs:<version>@sha256:<digest> /bin/forgejo-runner /bin/
+```
+
+To release, set the version in `Cargo.toml` and push a tag of the same name, such as `0.1.0`.
+
 ## Configuration
 
 | Variable                        | Meaning                                                                      |
