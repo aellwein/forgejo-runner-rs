@@ -83,8 +83,8 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         text("repository").unwrap_or("an unknown repository"),
     ));
 
-    let contexts = context::of_task(task, &github);
-    let (job, backend) = match prepare::job(task, &settings.labels, &contexts) {
+    let mut contexts = context::of_task(task, &github);
+    let (job, backend) = match prepare::job(task, &settings.labels, &mut contexts) {
         Ok(Some(prepared)) => prepared,
         Ok(None) => {
             reporter.log("The condition of the job is false, so it is skipped.");

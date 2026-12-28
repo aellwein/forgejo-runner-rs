@@ -36,11 +36,12 @@ fn status_of_needs(task: &Task) -> Status {
 pub(super) fn job(
     task: &Task,
     labels: &[Label],
-    contexts: &Map<String, Value>,
+    contexts: &mut Map<String, Value>,
 ) -> Result<Option<(Job, Backend)>, String> {
     let payload = task.workflow_payload.as_deref().unwrap_or_default();
     let payload = str::from_utf8(payload).map_err(|_| "The workflow is not UTF-8.")?;
     let job = Job::parse(payload).map_err(|error| cannot(&error))?;
+    contexts.extend(job.strategy.contexts());
 
     let scope = Scope {
         contexts,

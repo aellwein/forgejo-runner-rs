@@ -274,8 +274,8 @@ async fn fails_a_job_it_cannot_run() {
         ),
         (
             "expression",
-            "    runs-on: test\n    steps: [{ run: 'echo ${{ matrix.os }}' }]\n",
-            "the context `matrix` is not available",
+            "    runs-on: test\n    steps: [{ run: 'echo ${{ jobs.os }}' }]\n",
+            "the context `jobs` is not available",
         ),
         (
             "empty-step",
@@ -664,4 +664,24 @@ async fn gives_a_job_a_url_of_its_own_for_the_cache() {
 
     assert_eq!(report.log_of(0)[0], "204", "{:?}", report.lines);
     assert!(report.log_of(0)[1].ends_with("/***/"), "{:?}", report.lines);
+}
+
+#[tokio::test]
+async fn runs_the_combination_of_a_matrix_that_the_task_holds() {
+    let report = run(
+        "matrix",
+        r#"    runs-on: '${{ matrix.label }}'
+    strategy:
+      matrix: { label: [test], version: [2] }
+      fail-fast: false
+    env: { VERSION: 'v${{ matrix.version }}' }
+    steps:
+      - if: matrix.version == 2
+        run: echo "$VERSION ${{ matrix.label }} ${{ strategy.fail-fast }} ${{ strategy.max-parallel }}"
+"#,
+    )
+    .await;
+
+    assert_eq!(report.result(), TaskResult::Success, "{:?}", report.lines);
+    assert_eq!(report.log_of(0), ["v2 test false 4"]);
 }

@@ -5,12 +5,17 @@
 //! The job of a task, parsed from its workflow. Only what can be run faithfully is accepted:
 //! anything else is an error, so that no condition or setting is silently ignored.
 
+mod strategy;
+
 use std::{collections::BTreeMap, time::Duration};
 
 use serde::{Deserialize, de::IgnoredAny};
 use thiserror::Error;
 
 use crate::action::Uses;
+
+use self::strategy::RawStrategy;
+pub use self::strategy::Strategy;
 
 pub type Env = BTreeMap<String, String>;
 
@@ -58,6 +63,7 @@ pub struct Job {
     pub outputs: Env,
     pub steps: Vec<Step>,
     pub timeout: Option<Duration>,
+    pub strategy: Strategy,
 }
 
 #[derive(Debug, Error)]
@@ -114,6 +120,8 @@ struct RawJob {
     condition: Option<String>,
     #[serde(default)]
     outputs: Env,
+    #[serde(default)]
+    strategy: RawStrategy,
     // These do not change how the steps run.
     #[serde(rename = "name")]
     _name: Option<IgnoredAny>,
@@ -255,6 +263,7 @@ impl Job {
             outputs: job.outputs,
             steps,
             timeout: job.timeout_minutes.map(minutes),
+            strategy: job.strategy.read()?,
         })
     }
 }
@@ -342,7 +351,7 @@ jobs:
     fn refuses_what_it_would_get_wrong() {
         for job in [
             "    runs-on: a\n    container: alpine\n    steps: [{ run: x }]",
-            "    runs-on: a\n    strategy: {}\n    steps: [{ run: x }]",
+            "    runs-on: a\n    strategy: { matrix: { os: [a, b] } }\n    steps: [{ run: x }]",
             "    runs-on: a\n    steps: [{ uses: ../local }]",
             "    runs-on: a\n    steps: [{ uses: a/b@v1, run: x }]",
             "    runs-on: a\n    steps: [{ uses: a/b@v1, shell: sh }]",
