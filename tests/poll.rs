@@ -36,6 +36,7 @@ fn poller(server: &MockServer) -> Poller {
     })
     .unwrap();
     let settings = Settings {
+        server: config.url.clone(),
         labels: config.labels.clone(),
         work_dir: config.work_dir.clone(),
         timeout: config.timeout,

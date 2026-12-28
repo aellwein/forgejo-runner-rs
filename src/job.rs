@@ -33,12 +33,13 @@ use self::{
     state::State,
 };
 use crate::{
+    config::ServerUrl,
     context,
     engine::Engine,
     label::{Backend, Label},
     proto::runner::Task,
     report::{Outcome, Reporter},
-    workflow::Job,
+    workflow::{Env, Job},
 };
 
 /// How long to wait for the engine to remove a container that did not start.
@@ -47,6 +48,8 @@ const CLEANUP: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub labels: Vec<Label>,
+    /// The instance of the runner, whose services steps use.
+    pub server: ServerUrl,
     /// Holds a directory for each running task.
     pub work_dir: PathBuf,
     /// The longest a job may run.
@@ -128,10 +131,12 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         environment,
         directories,
     };
+    let mut env = context::default_env(&github);
+    env.extend(context::service_env(&github, &settings.server));
     reporter.plan(job.steps.len());
     let actions = bring_actions(settings, limits, task.id, &job, &place, &github, reporter);
     let outcome = match actions.await {
-        Ok(actions) => execute(limits, &job, &place, &actions, contexts, &github, reporter).await,
+        Ok(actions) => execute(limits, &job, &place, &actions, contexts, env, reporter).await,
         Err(outcome) => outcome,
     };
     remove(&place.environment, place.directories.root(), task.id).await;
@@ -250,10 +255,9 @@ async fn execute(
     place: &Place,
     actions: &[Option<Used>],
     mut contexts: Map<String, Value>,
-    github: &Map<String, Value>,
+    mut env: Env,
     reporter: &mut Reporter<'_>,
 ) -> Outcome {
-    let mut env = context::default_env(github);
     place.directories.describe(&mut contexts, &mut env);
     let mut state = match State::new(contexts, env, place.environment.path(), job) {
         Ok(state) => state,

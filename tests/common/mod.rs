@@ -111,6 +111,7 @@ pub async fn run_task(
     })
     .unwrap();
     let settings = Settings {
+        server: config.url.clone(),
         labels: config.labels.clone(),
         work_dir: work_dir.clone(),
         timeout,
