@@ -169,6 +169,23 @@ impl Client {
         .await
     }
 
+    /// Replaces the summaries of the given steps of a task.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server cannot be reached or refuses them.
+    pub async fn update_step_summary(
+        &self,
+        request: &runner::UpdateStepSummaryRequest,
+    ) -> Result<runner::UpdateStepSummaryResponse, ClientError> {
+        self.call(
+            "runner.v1.RunnerService/UpdateStepSummary",
+            request,
+            HeaderMap::new(),
+        )
+        .await
+    }
+
     async fn call<Response: Message + Default>(
         &self,
         method: &str,

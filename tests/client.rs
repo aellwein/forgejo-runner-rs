@@ -2,17 +2,20 @@
 // Copyright (c) 2026, Alexander Ellwein
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::time::Duration;
+
 use forgejo_runner::{
     client::{Client, ClientError},
     config::{self, Config},
     proto::{
         ping::PingResponse,
-        runner::{DeclareRequest, DeclareResponse, Runner},
+        runner::{DeclareRequest, DeclareResponse, Runner, UpdateLogRequest, UpdateLogResponse},
     },
+    report::{Outcome, Reporter},
 };
 use prost::Message;
 use wiremock::{
-    Mock, MockServer, ResponseTemplate,
+    Mock, MockServer, Request, ResponseTemplate,
     matchers::{body_bytes, header, method, path},
 };
 
@@ -130,4 +133,53 @@ async fn knows_which_errors_can_pass() {
         .await;
     let error = client(&server).declare(&request()).await.unwrap_err();
     assert!(!error.is_transient());
+}
+
+/// What a server answers to summaries, and what the log then says.
+async fn summarized(status: u16) -> Vec<String> {
+    let server = MockServer::start().await;
+    let done = ResponseTemplate::new(200);
+    for (at, answer) in [
+        ("UpdateStepSummary", ResponseTemplate::new(status)),
+        ("UpdateTask", done),
+    ] {
+        Mock::given(path(format!("/api/actions/runner.v1.RunnerService/{at}")))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(path("/api/actions/runner.v1.RunnerService/UpdateLog"))
+        .respond_with(|request: &Request| {
+            let sent = UpdateLogRequest::decode(request.body.as_slice()).unwrap();
+            let ack_index = sent.index + i64::try_from(sent.rows.len()).unwrap();
+            let answer = UpdateLogResponse { ack_index };
+            ResponseTemplate::new(200).set_body_bytes(answer.encode_to_vec())
+        })
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    let mut reporter = Reporter::new(&client, 1, Duration::from_millis(1));
+    reporter.summarize(0, &"x".repeat(1024 * 1024 + 1));
+    reporter.sync().await.unwrap();
+    reporter.finish(Outcome::Success).await.unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    requests
+        .iter()
+        .filter(|request| request.url.path().ends_with("UpdateLog"))
+        .flat_map(|request| {
+            let sent = UpdateLogRequest::decode(request.body.as_slice()).unwrap();
+            sent.rows.into_iter().map(|row| row.content)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn keeps_a_task_going_without_its_summaries() {
+    let cut = "The summary of the step is cut off at 1 MiB.";
+    let older = "This Forgejo instance does not show summaries of steps.";
+
+    assert_eq!(summarized(501).await, [cut, older]);
+    assert_eq!(summarized(404).await, [cut, older]);
+    assert_eq!(summarized(500).await, [cut]);
 }

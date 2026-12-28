@@ -15,6 +15,7 @@ pub(super) struct StepFiles {
     output: PathBuf,
     path: PathBuf,
     state: PathBuf,
+    summary: PathBuf,
 }
 
 /// What a step wrote into its files.
@@ -35,6 +36,7 @@ impl StepFiles {
             output: file("output"),
             path: file("path"),
             state: file("state"),
+            summary: file("summary"),
         }
     }
 
@@ -45,6 +47,7 @@ impl StepFiles {
             ("OUTPUT", &self.output),
             ("PATH", &self.path),
             ("STATE", &self.state),
+            ("STEP_SUMMARY", &self.summary),
         ] {
             environment.create_file(path).await?;
             for prefix in ["GITHUB", "FORGEJO"] {
@@ -52,6 +55,11 @@ impl StepFiles {
             }
         }
         Ok(())
+    }
+
+    /// The summary that the step wrote, empty if it removed the file.
+    pub(super) async fn read_summary(&self, environment: &Environment) -> io::Result<String> {
+        environment.read(&self.summary).await
     }
 
     pub(super) async fn read(&self, environment: &Environment) -> io::Result<Written> {

@@ -685,3 +685,31 @@ async fn runs_the_combination_of_a_matrix_that_the_task_holds() {
     assert_eq!(report.result(), TaskResult::Success, "{:?}", report.lines);
     assert_eq!(report.log_of(0), ["v2 test false 4"]);
 }
+
+#[tokio::test]
+async fn sends_the_summaries_of_the_steps_without_secrets() {
+    let report = run(
+        "summaries",
+        r#"    runs-on: test
+    steps:
+      - run: |
+          echo '::add-mask::hidden-value'
+          echo '# One' >> "$GITHUB_STEP_SUMMARY"
+          echo 'hidden-value' >> "$FORGEJO_STEP_SUMMARY"
+      - run: echo nothing
+      - run: |
+          echo gone >> "$GITHUB_STEP_SUMMARY"
+          rm "$GITHUB_STEP_SUMMARY"
+      - run: mkfifo "$GITHUB_STEP_SUMMARY.pipe" && mv "$GITHUB_STEP_SUMMARY.pipe" "$GITHUB_STEP_SUMMARY"
+      - run: head -c 1100000 /dev/zero | tr '\0' x >> "$GITHUB_STEP_SUMMARY"
+"#,
+    )
+    .await;
+
+    assert_eq!(report.result(), TaskResult::Success, "{:?}", report.lines);
+    let summaries: Vec<_> = report.summaries.clone().into_iter().collect();
+    assert_eq!(summaries, [(0, "# One\n***\n".to_owned())]);
+    let why = "Cannot read the summary of the step: not a file of at most 1 MiB";
+    let said = |index: usize| report.log_of(index).iter().any(|line| line == why);
+    assert!(said(3) && said(4), "{:?}", report.lines);
+}
