@@ -8,18 +8,21 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::Duration,
 };
 
 use serde_json::{Map, Value};
-use tokio::time::Instant;
+use tokio::time::{self, Instant};
 
 use crate::{
+    action::Runs,
     expression::ExpressionError,
     job::{
         Limits, Place,
-        actions::Used,
+        actions::{Bring, Used},
         environment::Control,
+        meanwhile,
         program::{self, Call, Code},
         state::{Phase, Prepared, State, Work},
     },
@@ -36,14 +39,14 @@ pub(super) struct Node<'a> {
     /// Its place among all steps, such as `2`, or `2-0` for a step of a composite action.
     pub(super) id: String,
     pub(super) step: &'a Step,
-    pub(super) used: Option<&'a Used>,
+    pub(super) used: Option<Arc<Used>>,
 }
 
 /// The steps of a job or composite action, whose places start with `prefix`.
 pub(super) fn nodes<'a>(
     prefix: &str,
     steps: &'a [Step],
-    used: &'a [Option<Used>],
+    used: &[Option<Arc<Used>>],
 ) -> Vec<Node<'a>> {
     steps
         .iter()
@@ -52,7 +55,7 @@ pub(super) fn nodes<'a>(
         .map(|(index, (step, used))| Node {
             id: format!("{prefix}{index}"),
             step,
-            used: used.as_ref(),
+            used: used.clone(),
         })
         .collect()
 }
@@ -68,6 +71,9 @@ pub(super) struct Level {
 /// The job whose steps are running.
 pub(super) struct Run<'a> {
     place: &'a Place,
+    bring: Bring<'a>,
+    /// The actions that were read from the workspace, by the step that uses them.
+    found: HashMap<String, Arc<Used>>,
     report_interval: Duration,
     deadline: Instant,
     /// When the composite action that is running must be done, if it has a time of its own.
@@ -86,17 +92,20 @@ pub(super) struct Run<'a> {
 }
 
 /// Runs what comes before the steps, the steps, and what comes after them. `used` holds the
-/// action of each step that uses one.
+/// action of each step that uses one, and `bring` reads those that are only found on the way.
 pub(super) async fn run(
     limits: Limits,
     job: &Job,
-    used: &[Option<Used>],
+    used: &[Option<Arc<Used>>],
+    bring: Bring<'_>,
     place: &Place,
     state: &mut State,
     reporter: &mut Reporter<'_>,
 ) -> Outcome {
     let mut run = Run {
         place,
+        bring,
+        found: HashMap::new(),
         report_interval: limits.report_interval,
         deadline: limits.deadline,
         limit: None,
@@ -135,13 +144,14 @@ pub(super) async fn run(
 impl Run<'_> {
     pub(super) fn prepare<'a>(
         &self,
-        node: &Node<'a>,
+        node: &'a Node<'_>,
         phase: Phase,
         state: &mut State,
     ) -> Result<Option<Prepared<'a>>, ExpressionError> {
         let nothing = Env::new();
         let saved = self.saved.get(&node.id).unwrap_or(&nothing);
-        state.prepare(node.step, node.used, phase, saved, self.outcome)
+        let used = node.used.as_deref();
+        state.prepare(node.step, used, phase, saved, self.outcome)
     }
 
     /// Takes note of a step whose condition is false.
@@ -195,7 +205,62 @@ impl Run<'_> {
         match work {
             Work::Program(code) => self.program(node, code, env, state, reporter).await,
             Work::Composite(action) => self.composite(node, action, env, state, reporter).await,
+            Work::Local(path) => self.local(node, &path, state, reporter).await,
         }
+    }
+
+    /// Reads the action of a step from the workspace and then runs the step.
+    async fn local(
+        &mut self,
+        node: &Node<'_>,
+        path: &str,
+        state: &mut State,
+        reporter: &mut Reporter<'_>,
+    ) -> (Outcome, Env) {
+        let used = match self.read(node, path, reporter).await {
+            Ok(used) => Arc::new(used),
+            Err(outcome) => return (outcome, Env::new()),
+        };
+        self.found.insert(node.id.clone(), Arc::clone(&used));
+        let composite = matches!(used.manifest.runs, Runs::Composite(_));
+        let node = Node {
+            used: Some(used),
+            ..node.clone()
+        };
+        // What the actions within run before their steps has not run yet. An action in the
+        // workspace itself has no such part.
+        if composite {
+            Box::pin(self.pre(&node, state, reporter)).await;
+        }
+        match self.prepare(&node, Phase::Main, state).transpose() {
+            Some(prepared) => Box::pin(self.main(&node, prepared, state, reporter)).await,
+            None => (Outcome::Skipped, Env::new()),
+        }
+    }
+
+    /// Reads an action from the workspace, while the task goes on to be reported.
+    async fn read(
+        &mut self,
+        node: &Node<'_>,
+        path: &str,
+        reporter: &mut Reporter<'_>,
+    ) -> Result<Used, Outcome> {
+        let limits = Limits {
+            deadline: self.deadline,
+            report_interval: self.report_interval,
+        };
+        let action = self.bring.local(path, &node.id);
+        // A step that cleans up must not be stopped by what the job is cleaning up after.
+        let action = if self.cancelled || Instant::now() >= self.deadline {
+            let bounded = time::timeout(CLEANUP, action).await;
+            bounded.map_err(|_| Outcome::Failure)?
+        } else {
+            meanwhile(action, limits, "reading an action", reporter).await?
+        };
+        action.map_err(|problem| {
+            reporter.log(problem);
+            Outcome::Failure
+        })
     }
 
     /// Runs what the action of a step has to run before the steps, if anything.
@@ -227,30 +292,29 @@ impl Run<'_> {
         state: &mut State,
         reporter: &mut Reporter<'_>,
     ) {
-        let Some(used) = node.used else { return };
+        let mut node = node.clone();
+        node.used = node.used.or_else(|| self.found.get(&node.id).cloned());
+        let node = &node;
+        let Some(used) = &node.used else { return };
         let Some(prepared) = self.prepare(node, phase, state).transpose() else {
             return;
         };
         let name = if phase == Phase::Pre { "Pre" } else { "Post" };
         let outcome = match prepared {
-            Ok(Prepared {
-                env,
-                work: Work::Program(code),
-            }) => {
-                reporter.log(format!("{name} {}", used.reference));
+            Ok(Prepared { env, work }) => {
+                // Its steps count for themselves.
+                if let Work::Composite(action) = work {
+                    self.composite_around(node, phase, action, env, state, reporter)
+                        .await;
+                    return;
+                }
+                // Else it is a program: an action that was not read has no `used` to get here.
+                let Work::Program(code) = work else { return };
+                reporter.log(format!("{name} {}", used.uses));
                 self.program(node, code, env, state, reporter).await.0
             }
-            // Its steps count for themselves.
-            Ok(Prepared {
-                env,
-                work: Work::Composite(action),
-            }) => {
-                self.composite_around(node, phase, action, env, state, reporter)
-                    .await;
-                return;
-            }
             Err(error) => {
-                reporter.log(format!("{name} {}", used.reference));
+                reporter.log(format!("{name} {}", used.uses));
                 reporter.log(format!("Cannot run it: {error}"));
                 Outcome::Failure
             }

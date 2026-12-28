@@ -18,6 +18,7 @@ mod steps;
 
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -27,7 +28,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use self::{
-    actions::Used,
+    actions::{Bring, Used},
     directories::Directories,
     environment::{Container, Environment, describe},
     state::State,
@@ -148,9 +149,16 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         env.insert("ACTIONS_CACHE_URL".to_owned(), lease.url().to_owned());
     }
     reporter.plan(job.steps.len());
-    let actions = bring_actions(settings, limits, task.id, &job, &place, &github, reporter);
-    let outcome = match actions.await {
-        Ok(actions) => execute(limits, &job, &place, &actions, contexts, env, reporter).await,
+    let scratch = settings
+        .work_dir
+        .join(format!("{}-fetch-{}", settings.runner, task.id));
+    let mut bring = Bring::new(&github, scratch, &place.directories, &place.environment);
+    let actions = bring_actions(limits, &job, &mut bring, reporter).await;
+    let outcome = match actions {
+        Ok(actions) => {
+            let actions = (actions.as_slice(), bring);
+            execute(limits, &job, &place, actions, contexts, env, reporter).await
+        }
         Err(outcome) => outcome,
     };
     remove(&place.environment, place.directories.root(), task.id).await;
@@ -234,26 +242,14 @@ struct Limits {
     report_interval: Duration,
 }
 
-/// Brings the actions that the steps of the job use.
+/// Brings the actions of repositories that the steps of the job use.
 async fn bring_actions(
-    settings: &Settings,
     limits: Limits,
-    task: i64,
     job: &Job,
-    place: &Place,
-    github: &Map<String, Value>,
+    bring: &mut Bring<'_>,
     reporter: &mut Reporter<'_>,
-) -> Result<Vec<Option<Used>>, Outcome> {
-    let scratch = settings
-        .work_dir
-        .join(format!("{}-fetch-{task}", settings.runner));
-    let actions = actions::prepare(
-        job,
-        github,
-        &scratch,
-        &place.directories,
-        &place.environment,
-    );
+) -> Result<Vec<Option<Arc<Used>>>, Outcome> {
+    let actions = bring.steps(&job.steps, "", 0);
     meanwhile(actions, limits, "fetching actions", reporter)
         .await?
         .map_err(|problem| {
@@ -267,7 +263,7 @@ async fn execute(
     limits: Limits,
     job: &Job,
     place: &Place,
-    actions: &[Option<Used>],
+    (actions, bring): (&[Option<Arc<Used>>], Bring<'_>),
     mut contexts: Map<String, Value>,
     mut env: Env,
     reporter: &mut Reporter<'_>,
@@ -280,7 +276,7 @@ async fn execute(
             return Outcome::Failure;
         }
     };
-    let outcome = steps::run(limits, job, actions, place, &mut state, reporter).await;
+    let outcome = steps::run(limits, job, actions, bring, place, &mut state, reporter).await;
     outputs::set(job, &state.after_the_steps(), reporter);
     outcome
 }
