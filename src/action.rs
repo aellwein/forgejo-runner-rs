@@ -8,6 +8,7 @@ mod git;
 mod manifest;
 mod pack;
 mod reference;
+mod uses;
 
 use std::{error::Error as StdError, io, path::Path, sync::atomic::AtomicBool};
 
@@ -18,6 +19,7 @@ pub use self::{
     git::Credentials,
     manifest::{Composite, Input, Manifest, ManifestError, Node, Runs},
     reference::{Reference, same_server},
+    uses::Uses,
 };
 
 /// An action as it was fetched.

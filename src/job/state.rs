@@ -9,7 +9,7 @@ use std::mem;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    action::{Composite, Runs},
+    action::{Composite, Runs, Uses},
     expression::{ExpressionError, Scope, Status},
     job::{actions::Used, files::Written, program::Code},
     report::{Outcome, Reporter},
@@ -42,6 +42,8 @@ pub(super) struct Prepared<'a> {
 pub(super) enum Work<'a> {
     Program(Code),
     Composite(Action<'a>),
+    /// An action in the workspace that is still to be read.
+    Local(String),
 }
 
 /// A composite action whose steps are to run.
@@ -98,14 +100,12 @@ fn input_variables(inputs: &Env) -> impl Iterator<Item = (String, String)> {
 
 /// Adds where an action is.
 fn show_origin(env: &mut Env, used: &Used) {
-    let reference = &used.reference;
-    let repository = format!("{}/{}", reference.owner, reference.repository);
-    for (name, value) in [
-        ("PATH", used.directory.display().to_string()),
-        ("REPOSITORY", repository),
-        ("REF", reference.git_ref.clone()),
-    ] {
-        env.insert(format!("GITHUB_ACTION_{name}"), value);
+    let directory = used.directory.display().to_string();
+    env.insert("GITHUB_ACTION_PATH".to_owned(), directory);
+    if let Uses::Repository(reference) = &used.uses {
+        let repository = format!("{}/{}", reference.owner, reference.repository);
+        env.insert("GITHUB_ACTION_REPOSITORY".to_owned(), repository);
+        env.insert("GITHUB_ACTION_REF".to_owned(), reference.git_ref.clone());
     }
 }
 
@@ -267,7 +267,14 @@ impl State {
                     }
                 }
             }
-            // Every action is brought before the first step.
+            (
+                Run::Action {
+                    uses: Uses::Local(path),
+                    ..
+                },
+                None,
+            ) => Work::Local(path.clone()),
+            // The other actions are fetched before the first step.
             (Run::Action { .. }, None) => return Ok(None),
         };
         // The steps of a composite action add the paths themselves.

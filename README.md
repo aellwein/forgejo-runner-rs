@@ -86,7 +86,16 @@ The runner fetches over HTTP itself and needs no `git` for that.
 - Artifacts are stored by Forgejo: every step gets the URLs and the token of the job in the `ACTIONS_*`
   variables. `actions/upload-artifact` and `download-artifact` from version 4 on refuse servers other
   than GitHub; use `https://code.forgejo.org/forgejo/upload-artifact@v4` and `download-artifact@v4`.
-- Docker actions and local actions (`uses: ./path`) are not supported yet.
+- Docker actions are not supported yet.
+
+### Local actions
+
+`uses: ./path` names an action in the workspace, such as `./.forgejo/actions/build`. Check the repository
+out first. The action is read when its step runs, so an earlier step can also create it.
+
+- As on GitHub, its own `pre` does not run, but its `post` does.
+- What the actions of a local composite action run before their steps runs right before it, not at the
+  start of the job.
 
 ### Composite actions
 

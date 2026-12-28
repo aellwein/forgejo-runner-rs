@@ -840,3 +840,180 @@ async fn runs_an_action_in_a_container() {
     assert_eq!(report.log_of(0)[4], "through a link");
     assert_eq!(report.log_of(1), ["tool"]);
 }
+
+/// Writes actions into the workspace, as a checkout would, and then uses them.
+const LOCAL_JOB: &str = r#"
+    steps:
+      - name: Write the actions
+        run: |
+          mkdir -p .forgejo/actions/outer deeper js
+          # Written with %, or the expressions would be evaluated by this step.
+          tr '%' '$' > .forgejo/actions/outer/action.yml <<'END'
+          inputs:
+            name: { default: local }
+          outputs:
+            said: { value: '%{{ steps.deeper.outputs.said }}' }
+          runs:
+            using: composite
+            steps:
+              - run: echo "hi %{{ inputs.name }} in $(basename "$GITHUB_ACTION_PATH")"
+              - uses: tools/greet@v1
+                with: { who-to greet: '%{{ inputs.name }}' }
+              - id: deeper
+                uses: ./deeper
+          END
+          cat > deeper/action.yaml <<'END'
+          outputs:
+            said: { value: deep }
+          runs:
+            using: composite
+            steps:
+              - uses: ./js
+          END
+          cat > js/action.yml <<'END'
+          runs:
+            using: node20
+            pre: never.js
+            main: main.js
+            post: post.js
+          END
+          echo 'console.log("main of the local one")' > js/main.js
+          echo 'console.log("post of the local one")' > js/post.js
+      - id: outer
+        uses: ./.forgejo/actions/outer
+        with: { name: Forgejo }
+      - run: echo "got ${{ steps.outer.outputs.said }}"
+      - if: false
+        uses: ./nowhere
+"#;
+
+fn assert_local_ran(report: &Report) {
+    assert_eq!(report.result(), TaskResult::Success, "{:?}", report.lines);
+    let log = report.log_of(1);
+    for line in [
+        "hi Forgejo in outer",
+        "hello Forgejoundefined",
+        "main of the local one",
+    ] {
+        assert!(log.iter().any(|l| l == line), "{line:?} is not in {log:?}");
+    }
+    assert_eq!(report.log_of(2), ["got deep"]);
+    for line in ["Post ./js", "post of the local one", "Post tools/greet@v1"] {
+        assert!(report.lines.iter().any(|l| l == line), "{:?}", report.lines);
+    }
+}
+
+#[tokio::test]
+async fn runs_actions_in_the_workspace() {
+    let forge = Forge::start("local", true, Duration::ZERO).await;
+    create_composite_actions(&forge);
+    let job = format!("    runs-on: test{LOCAL_JOB}");
+
+    let report = forge.run("local", &job, NO_ENGINE).await;
+
+    assert_local_ran(&report);
+}
+
+#[tokio::test]
+async fn runs_actions_in_the_workspace_of_a_container() {
+    let Ok(socket) = env::var("FORGEJO_RUNNER_TEST_ENGINE") else {
+        return;
+    };
+    let forge = Forge::start("local-boxed", true, Duration::ZERO).await;
+    create_composite_actions(&forge);
+    // The image has no `bash`, so the scripts of the actions must ask for none.
+    let job = format!("    runs-on: boxed{LOCAL_JOB}");
+    let report = forge.run("local-boxed", &job, (NODE_IMAGE, &socket)).await;
+
+    assert_local_ran(&report);
+}
+
+#[tokio::test]
+async fn tells_why_an_action_in_the_workspace_cannot_run() {
+    let forge = Forge::start("local-broken", true, Duration::ZERO).await;
+    let job = r#"    runs-on: test
+    steps:
+      - run: |
+          mkdir broken self folder folder/action.yml
+          echo 'runs: { using: docker, image: x }' > broken/action.yml
+          echo 'runs: { using: composite, steps: [{ uses: ./self }] }' > self/action.yml
+      - uses: ./missing
+        continue-on-error: true
+      - uses: ./broken
+        if: always()
+        continue-on-error: true
+      - uses: ./folder
+        continue-on-error: true
+      - uses: ./self
+"#;
+
+    let report = forge.run("local-broken", job, NO_ENGINE).await;
+
+    assert_eq!(report.result(), TaskResult::Failure);
+    for line in [
+        "Cannot use the action ./missing: there is no `action.yml`; was the repository checked out?.",
+        "Cannot use the action ./broken: actions that run with \"docker\" are not supported yet.",
+        "Cannot use the action ./folder: not a file of at most 1 MiB.",
+        "Cannot use the action ./self: actions are nested more than 10 deep.",
+    ] {
+        assert_logged(&report, line);
+    }
+}
+
+/// Writes an action that shows that it ran.
+const WRITE_LOCAL: &str = r#"
+    steps:
+      - run: |
+          mkdir here
+          echo 'runs: { using: composite, steps: [{ run: echo ran }] }' > here/action.yml
+"#;
+
+#[tokio::test]
+async fn cleans_up_with_an_action_in_the_workspace_after_the_time_of_the_job() {
+    let forge = Forge::start("local-late", false, Duration::ZERO).await;
+    let job = format!(
+        "    runs-on: test{WRITE_LOCAL}      - run: sleep 40
+      - uses: ./here
+        if: always()
+"
+    );
+
+    let report = run_with(
+        "local-late",
+        &job,
+        &forge.server.uri(),
+        Duration::from_secs(2),
+        NO_ENGINE,
+    )
+    .await;
+
+    assert_eq!(report.result(), TaskResult::Failure);
+    assert_eq!(report.log_of(2), ["ran"], "{:?}", report.lines);
+}
+
+#[tokio::test]
+async fn skips_an_action_in_the_workspace_if_what_it_uses_fails_to_set_up() {
+    let forge = Forge::start("local-pre", false, Duration::ZERO).await;
+    let manifest = action("pre: fail.js, main: main.js");
+    forge.repository(
+        "tools/fragile",
+        &[
+            ("action.yml", &manifest),
+            ("main.js", "console.log('main')"),
+            ("fail.js", "process.exit(1)"),
+        ],
+    );
+    let job = r"    runs-on: test
+    steps:
+      - run: |
+          mkdir here
+          echo 'runs: { using: composite, steps: [{ uses: tools/fragile@v1 }] }' > here/action.yml
+      - uses: ./here
+";
+
+    let report = forge.run("local-pre", job, NO_ENGINE).await;
+
+    assert_eq!(report.result(), TaskResult::Failure);
+    assert_eq!(report.steps()[1], TaskResult::Skipped, "{:?}", report.lines);
+    assert_logged(&report, "Pre tools/fragile@v1");
+}

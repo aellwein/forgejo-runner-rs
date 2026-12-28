@@ -2,10 +2,12 @@
 // Copyright (c) 2026, Alexander Ellwein
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Brings the actions of a job to where its steps run.
+//! Brings the actions of a job to where its steps run: those of repositories before the first step,
+//! and those in the workspace when their step is about to run.
 
 use std::{
     collections::HashMap,
+    fmt::Display,
     fs::{self, DirBuilder},
     io,
     os::unix::fs::DirBuilderExt,
@@ -21,9 +23,9 @@ use tokio::task;
 use tracing::warn;
 
 use crate::{
-    action::{self, Action, ActionError, Credentials, Manifest, Reference, Runs},
+    action::{self, Action, ActionError, Credentials, Manifest, Reference, Runs, Uses},
     job::{directories::Directories, environment::Environment, environment::describe},
-    workflow::{Job, Run, Step},
+    workflow::{Run, Step},
 };
 
 /// Composite actions that use each other may go this deep.
@@ -31,27 +33,37 @@ const DEPTH: usize = 10;
 
 /// The action of a step, where the step can run it.
 pub(super) struct Used {
-    pub(super) reference: Reference,
+    pub(super) uses: Uses,
     pub(super) manifest: Manifest,
     pub(super) directory: PathBuf,
-    /// The actions of the steps of a composite action, one for each step.
-    pub(super) steps: Vec<Option<Used>>,
+    /// The actions of the steps of a composite action, one for each step. `None` for scripts, and
+    /// for actions in the workspace.
+    pub(super) steps: Vec<Option<Arc<Used>>>,
 }
 
 impl Used {
     /// Whether the action, or one that it uses, has something to run before the steps of the job.
+    /// Actions in the workspace are not known by then.
     pub(super) fn has_pre(&self) -> bool {
         match &self.manifest.runs {
             Runs::Node(node) => node.pre.is_some(),
-            Runs::Composite(_) => self.steps.iter().flatten().any(Self::has_pre),
+            Runs::Composite(_) => self.steps.iter().flatten().any(|used| used.has_pre()),
         }
     }
 
-    /// Like [`has_pre`](Self::has_pre), for after the steps.
+    /// Like [`has_pre`](Self::has_pre), for after the steps. An action in the workspace may have
+    /// something.
     pub(super) fn has_post(&self) -> bool {
         match &self.manifest.runs {
             Runs::Node(node) => node.post.is_some(),
-            Runs::Composite(_) => self.steps.iter().flatten().any(Self::has_post),
+            Runs::Composite(composite) => {
+                composite.steps.iter().zip(&self.steps).any(|(step, used)| {
+                    used.as_ref().map_or_else(
+                        || matches!(step.run, Run::Action { .. }),
+                        |used| used.has_post(),
+                    )
+                })
+            }
         }
     }
 }
@@ -66,72 +78,132 @@ impl Drop for Interrupt {
 }
 
 /// What brings actions into a job.
-struct Bring<'a> {
+pub(super) struct Bring<'a> {
     github: &'a Map<String, Value>,
     /// Where a repository is kept while it is fetched.
-    scratch: &'a Path,
+    scratch: PathBuf,
     directories: &'a Directories,
     environment: &'a Environment,
     fetched: HashMap<String, Action>,
 }
 
-/// Fetches and unpacks the action of every step that uses one, and those that composite actions
-/// use. Returns them in the order of the steps.
-///
-/// An error tells why the job cannot run.
-pub(super) async fn prepare(
-    job: &Job,
-    github: &Map<String, Value>,
-    scratch: &Path,
-    directories: &Directories,
-    environment: &Environment,
-) -> Result<Vec<Option<Used>>, String> {
-    let mut bring = Bring {
-        github,
-        scratch,
-        directories,
-        environment,
-        fetched: HashMap::new(),
-    };
-    bring.steps(&job.steps, "", 0).await
+fn cannot_use(uses: &impl Display, reason: &str) -> String {
+    format!("Cannot use the action {uses}: {reason}.")
 }
 
-impl Bring<'_> {
-    /// The actions of `steps`, whose places start with `prefix`.
-    async fn steps(
+impl<'a> Bring<'a> {
+    pub(super) fn new(
+        github: &'a Map<String, Value>,
+        scratch: PathBuf,
+        directories: &'a Directories,
+        environment: &'a Environment,
+    ) -> Self {
+        Self {
+            github,
+            scratch,
+            directories,
+            environment,
+            fetched: HashMap::new(),
+        }
+    }
+
+    /// Fetches and unpacks the action of every step that names a repository, and those that
+    /// composite actions use. Returns them in the order of the `steps`, whose places start with
+    /// `prefix`.
+    ///
+    /// An error tells why the job cannot run.
+    pub(super) async fn steps(
         &mut self,
         steps: &[Step],
         prefix: &str,
         depth: usize,
-    ) -> Result<Vec<Option<Used>>, String> {
+    ) -> Result<Vec<Option<Arc<Used>>>, String> {
         let mut used = Vec::new();
         for (index, step) in steps.iter().enumerate() {
             used.push(match &step.run {
-                Run::Script { .. } => None,
-                Run::Action { reference, .. } => {
+                Run::Action {
+                    uses: Uses::Repository(reference),
+                    ..
+                } => {
                     let id = format!("{prefix}{index}");
-                    Some(Box::pin(self.action(reference, &id, depth)).await?)
+                    let action = Box::pin(self.repository(reference, &id, depth)).await?;
+                    Some(Arc::new(action))
                 }
+                Run::Script { .. } | Run::Action { .. } => None,
             });
         }
         Ok(used)
     }
 
-    async fn action(
+    /// Reads the action in the directory `path` of the workspace, for the step `id`.
+    ///
+    /// An error tells why the step cannot run.
+    pub(super) async fn local(&mut self, path: &str, id: &str) -> Result<Used, String> {
+        let uses = Uses::Local(path.to_owned());
+        let cannot = |reason: String| cannot_use(&uses, &reason);
+        // Each composite action around the step adds a part to its place.
+        let depth = id.matches('-').count();
+        if depth >= DEPTH {
+            return Err(cannot(format!("actions are nested more than {DEPTH} deep")));
+        }
+        let mut directory = self.directories.workspace();
+        directory.extend(path.split('/').filter(|part| !part.is_empty()));
+        let mut text = String::new();
+        for name in ["action.yml", "action.yaml"] {
+            if text.is_empty() {
+                text = self
+                    .environment
+                    .read(&directory.join(name))
+                    .await
+                    .map_err(|error| cannot(describe(&error)))?;
+            }
+        }
+        if text.is_empty() {
+            return Err(cannot(
+                "there is no `action.yml`; was the repository checked out?".to_owned(),
+            ));
+        }
+        let manifest = Manifest::parse(&text).map_err(|error| cannot(describe(&error)))?;
+        let steps = self.composed(&manifest, id, depth).await?;
+        Ok(Used {
+            uses,
+            manifest,
+            directory,
+            steps,
+        })
+    }
+
+    /// The actions of the steps of a composite action.
+    async fn composed(
+        &mut self,
+        manifest: &Manifest,
+        id: &str,
+        depth: usize,
+    ) -> Result<Vec<Option<Arc<Used>>>, String> {
+        match &manifest.runs {
+            Runs::Node(_) => Ok(Vec::new()),
+            Runs::Composite(composite) => {
+                self.steps(&composite.steps, &format!("{id}-"), depth + 1)
+                    .await
+            }
+        }
+    }
+
+    async fn repository(
         &mut self,
         reference: &Reference,
         id: &str,
         depth: usize,
     ) -> Result<Used, String> {
-        let cannot = |reason: String| format!("Cannot use the action {reference}: {reason}.");
-        if depth == DEPTH {
+        let cannot = |reason: String| cannot_use(reference, &reason);
+        if depth >= DEPTH {
             return Err(cannot(format!("actions are nested more than {DEPTH} deep")));
         }
         let name = reference.to_string();
         let action = match self.fetched.get(&name) {
             Some(action) => action.clone(),
             None => {
-                let action = fetch(reference, self.github, self.scratch)
+                let action = fetch(reference, self.github, &self.scratch)
                     .await
                     .map_err(|error| cannot(describe(&error)))?;
                 self.fetched.insert(name, action.clone());
@@ -143,15 +215,9 @@ impl Bring<'_> {
             .unpack(&directory, action.files)
             .await
             .map_err(|error| cannot(describe(&error)))?;
-        let steps = match &action.manifest.runs {
-            Runs::Node(_) => Vec::new(),
-            Runs::Composite(composite) => {
-                self.steps(&composite.steps, &format!("{id}-"), depth + 1)
-                    .await?
-            }
-        };
+        let steps = self.composed(&action.manifest, id, depth).await?;
         Ok(Used {
-            reference: reference.clone(),
+            uses: Uses::Repository(reference.clone()),
             manifest: action.manifest,
             directory: directory.join(&reference.path),
             steps,

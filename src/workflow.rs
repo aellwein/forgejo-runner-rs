@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, time::Duration};
 use serde::{Deserialize, de::IgnoredAny};
 use thiserror::Error;
 
-use crate::action::Reference;
+use crate::action::Uses;
 
 pub type Env = BTreeMap<String, String>;
 
@@ -31,7 +31,7 @@ pub enum Run {
         working_directory: Option<String>,
     },
     Action {
-        reference: Reference,
+        uses: Uses,
         /// The inputs of the action.
         with: Env,
     },
@@ -197,10 +197,10 @@ impl Step {
                 if step.shell.is_some() || step.working_directory.is_some() {
                     return Err(unsupported("`shell` or `working-directory` with `uses`"));
                 }
-                let reference = Reference::parse(&uses)
-                    .ok_or_else(|| unsupported(&format!("`uses: {uses}`")))?;
+                let uses =
+                    Uses::parse(&uses).ok_or_else(|| unsupported(&format!("`uses: {uses}`")))?;
                 Run::Action {
-                    reference,
+                    uses,
                     with: step.with,
                 }
             }
@@ -332,7 +332,7 @@ jobs:
         )
         .unwrap();
         let action = Run::Action {
-            reference: Reference::parse("actions/checkout@v4").unwrap(),
+            uses: Uses::parse("actions/checkout@v4").unwrap(),
             with: Env::from([("fetch-depth".to_owned(), "0".to_owned())]),
         };
         assert_eq!(job.steps[0].run, action);
@@ -343,7 +343,7 @@ jobs:
         for job in [
             "    runs-on: a\n    container: alpine\n    steps: [{ run: x }]",
             "    runs-on: a\n    strategy: {}\n    steps: [{ run: x }]",
-            "    runs-on: a\n    steps: [{ uses: ./local }]",
+            "    runs-on: a\n    steps: [{ uses: ../local }]",
             "    runs-on: a\n    steps: [{ uses: a/b@v1, run: x }]",
             "    runs-on: a\n    steps: [{ uses: a/b@v1, shell: sh }]",
             "    runs-on: a\n    steps: [{ run: x, with: { a: b } }]",

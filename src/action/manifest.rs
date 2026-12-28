@@ -92,7 +92,12 @@ struct RawRuns {
 }
 
 impl Manifest {
-    pub(super) fn parse(text: &str) -> Result<Self, ManifestError> {
+    /// Reads the content of an `action.yml`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be read or asks for something that is not supported.
+    pub fn parse(text: &str) -> Result<Self, ManifestError> {
         let raw: RawManifest = serde_saphyr::from_str(text).map_err(Box::new)?;
         let runs = raw.runs;
         let runs = match runs.using.as_str() {
@@ -193,7 +198,7 @@ runs:
             Err(ManifestError::Unsupported(_))
         ));
         assert!(matches!(
-            Manifest::parse("runs: { using: composite, steps: [{ uses: ./local }] }"),
+            Manifest::parse("runs: { using: composite, steps: [{ uses: docker://alpine }] }"),
             Err(ManifestError::Step(_))
         ));
         assert!(matches!(
