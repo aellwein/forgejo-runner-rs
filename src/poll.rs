@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::{sync::watch, time};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
@@ -48,7 +48,7 @@ impl Poller {
             }
             // Only the pause is interrupted: a fetch that is dropped halfway can lose a task.
             tokio::select! {
-                () = tokio::time::sleep(self.interval) => {}
+                () = time::sleep(self.interval) => {}
                 changed = shutdown.changed() => {
                     if changed.is_err() {
                         break;
