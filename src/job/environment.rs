@@ -3,17 +3,19 @@
 
 use std::{collections::BTreeMap, error::Error, io, iter::successors, path::Path, time::Duration};
 
+use bytes::Bytes;
+use tar::Archive;
 use tokio::{
     fs::{self, DirBuilder},
     sync::{mpsc, oneshot},
-    time,
+    task, time,
 };
 use tracing::warn;
 
 use crate::{
     commands,
     engine::{Command, Engine, EngineError, Exec},
-    process::Process,
+    process::{Process, Program},
     workflow::{Env, Shell},
 };
 
@@ -160,6 +162,28 @@ impl Environment {
         }
     }
 
+    /// Unpacks a tar archive into `directory`, which is created.
+    pub(super) async fn unpack(&self, directory: &Path, archive: Bytes) -> io::Result<()> {
+        match self {
+            Self::Host => {
+                fs::create_dir_all(directory).await?;
+                let directory = directory.to_path_buf();
+                task::spawn_blocking(move || Archive::new(archive.as_ref()).unpack(directory))
+                    .await?
+            }
+            Self::Container(Container { engine, id, .. }) => {
+                let name = directory.to_string_lossy();
+                match run(engine, id, &["mkdir", "-p", &name])
+                    .await
+                    .map_err(failed)?
+                {
+                    0 => engine.extract(id, directory, archive).await.map_err(failed),
+                    code => Err(io::Error::other(format!("mkdir ended with {code}"))),
+                }
+            }
+        }
+    }
+
     /// Writes a file that the runner fills.
     pub(super) async fn write(&self, path: &Path, content: &str) -> io::Result<()> {
         self.put(path, content, 0o644).await
@@ -192,23 +216,22 @@ impl Environment {
         }
     }
 
-    /// Starts the script in `file`.
+    /// Starts `program`.
     pub(super) async fn start(
         &self,
-        shell: Shell,
-        file: &Path,
+        program: Program<'_>,
         directory: &Path,
         env: &Env,
     ) -> io::Result<Running> {
         match self {
             Self::Host => {
-                let (process, output) = Process::start(shell, file, directory, env)?;
+                let (process, output) = Process::start(program, directory, env)?;
                 Ok(Running {
                     output,
                     control: Control::Host(process),
                 })
             }
-            Self::Container(container) => container.run_script(shell, file, directory, env).await,
+            Self::Container(container) => container.exec(program, directory, env).await,
         }
     }
 
@@ -224,20 +247,20 @@ impl Environment {
 }
 
 impl Container {
-    async fn run_script(
-        &self,
-        shell: Shell,
-        file: &Path,
-        directory: &Path,
-        env: &Env,
-    ) -> io::Result<Running> {
+    async fn exec(&self, program: Program<'_>, directory: &Path, env: &Env) -> io::Result<Running> {
         let bash = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"];
-        let shell: &[&str] = match shell {
-            Shell::Bash => &bash,
-            Shell::Default if self.has_bash => &bash,
-            Shell::Default | Shell::Sh => &["sh", "-e"],
+        let (command, file): (&[&str], _) = match program {
+            Program::Script { shell, file } => {
+                let shell: &[&str] = match shell {
+                    Shell::Bash => &bash,
+                    Shell::Default if self.has_bash => &bash,
+                    Shell::Default | Shell::Sh => &["sh", "-e"],
+                };
+                (shell, file)
+            }
+            Program::Node { file } => (&["node"], file),
         };
-        let mut arguments: Vec<String> = shell.iter().map(|&part| part.to_owned()).collect();
+        let mut arguments: Vec<String> = command.iter().map(|&part| part.to_owned()).collect();
         arguments.push(file.display().to_string());
         let directory = directory.display().to_string();
         let command = Command {

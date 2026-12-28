@@ -15,6 +15,8 @@ pub enum Line {
     Hide,
     /// Text that must not show in the log from now on.
     Mask(String),
+    /// A value that the other programs of an action get.
+    SaveState(String, String),
     /// A command of GitHub Actions that Forgejo ignores.
     Ignored(&'static str),
 }
@@ -49,6 +51,10 @@ impl Commands {
                 Line::Hide
             }
             "debug" => Line::Hide,
+            "save-state" => match head.split_once(" name=") {
+                Some((_, key)) => Line::SaveState(unescape(key), unescape(data)),
+                None => Line::Keep,
+            },
             "set-env" => Line::Ignored("set-env"),
             "set-output" => Line::Ignored("set-output"),
             "add-path" => Line::Ignored("add-path"),
@@ -135,6 +141,11 @@ mod tests {
             ("::add-mask::a%0Ab%2525", Line::Mask("a\nb%25".to_owned())),
             ("::debug::x", Line::Hide),
             ("::set-output name=a::b", Line::Ignored("set-output")),
+            (
+                "::save-state name=a::b%0Ac",
+                Line::SaveState("a".to_owned(), "b\nc".to_owned()),
+            ),
+            ("::save-state::b", Line::Keep),
             ("::set-env name=a::b", Line::Ignored("set-env")),
             ("::add-path::/x", Line::Ignored("add-path")),
             ("::warning file=a::b", Line::Keep),

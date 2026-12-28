@@ -276,7 +276,7 @@ async fn fails_a_job_it_cannot_run() {
         (
             "empty-step",
             "    runs-on: test\n    steps: [{ name: nothing }]\n",
-            "a step without `run`",
+            "a step without one of `run` and `uses`",
         ),
     ] {
         let report = run(name, job).await;

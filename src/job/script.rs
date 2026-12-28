@@ -1,4 +1,4 @@
-//! Runs one script: streams its output to the log, and stops it when its time is up or the job
+//! Runs one program of a step: streams its output to the log, and stops it when its time is up or the job
 //! is cancelled.
 
 use std::{io, path::PathBuf, time::Duration};
@@ -9,8 +9,9 @@ use tracing::warn;
 use crate::{
     commands::{Commands, Line},
     job::environment::{Control, Environment, Running},
+    process::Program,
     report::Reporter,
-    workflow::{Env, Shell},
+    workflow::Env,
 };
 
 /// Something left running can keep the output of an ended script open. It is read until it has
@@ -18,11 +19,8 @@ use crate::{
 const QUIET: Duration = Duration::from_millis(500);
 const DRAIN: Duration = Duration::from_secs(5);
 
-pub(super) struct Script {
-    pub(super) shell: Shell,
-    /// Where the text of the script is written.
-    pub(super) file: PathBuf,
-    pub(super) text: String,
+pub(super) struct Script<'a> {
+    pub(super) program: Program<'a>,
     pub(super) directory: PathBuf,
     pub(super) env: Env,
     pub(super) deadline: Instant,
@@ -40,19 +38,19 @@ pub(super) enum End {
     TimedOut,
 }
 
-/// Runs `script`. What it leaves running is kept by `finished`.
+/// Runs `script`. What it leaves running is kept by `finished`, and what it saves by `saved`.
 pub(super) async fn run(
-    script: Script,
+    script: Script<'_>,
     environment: &Environment,
     finished: &mut Vec<Control>,
+    saved: &mut Env,
     reporter: &mut Reporter<'_>,
 ) -> io::Result<End> {
-    environment.write(&script.file, &script.text).await?;
     let Running {
         mut output,
         mut control,
     } = environment
-        .start(script.shell, &script.file, &script.directory, &script.env)
+        .start(script.program, &script.directory, &script.env)
         .await?;
 
     let mut commands = Commands::default();
@@ -71,7 +69,7 @@ pub(super) async fn run(
         tokio::select! {
             line = output.recv(), if reading => match line {
                 Some(line) => {
-                    log_line(line, &mut commands, reporter);
+                    log_line(line, &mut commands, saved, reporter);
                     if status.is_some() {
                         wake.as_mut().reset(drain_end.min(Instant::now() + QUIET));
                     }
@@ -97,7 +95,7 @@ pub(super) async fn run(
         // What the script wrote while it was stopping may still be on its way.
         let rest = async {
             while let Ok(Some(line)) = time::timeout(QUIET, output.recv()).await {
-                log_line(line, &mut commands, reporter);
+                log_line(line, &mut commands, saved, reporter);
             }
         };
         // Nothing is lost that matters if something keeps writing for longer.
@@ -113,11 +111,14 @@ pub(super) async fn run(
 }
 
 /// Logs a line of output, or does what it says.
-fn log_line(line: String, commands: &mut Commands, reporter: &mut Reporter<'_>) {
+fn log_line(line: String, commands: &mut Commands, saved: &mut Env, reporter: &mut Reporter<'_>) {
     match commands.read(&line) {
         Line::Keep => reporter.log(line),
         Line::Hide => {}
         Line::Mask(secret) => reporter.mask(&secret),
+        Line::SaveState(name, value) => {
+            saved.insert(name, value);
+        }
         Line::Ignored(command) => reporter.log(format!(
             "The command {command} is not supported; use the environment files."
         )),

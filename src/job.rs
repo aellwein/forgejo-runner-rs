@@ -1,5 +1,6 @@
 //! Runs one task: prepares its job and its directory, runs the steps and sets the outputs.
 
+mod actions;
 mod directories;
 mod environment;
 mod files;
@@ -20,6 +21,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use self::{
+    actions::Used,
     directories::Directories,
     environment::{Container, Environment, describe},
     state::State,
@@ -80,8 +82,16 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         }
     };
 
-    // Starting a container is part of the job, so the time limit covers it.
-    let started = Instant::now();
+    // Starting a container and fetching actions are part of the job, so the time limit covers
+    // them.
+    let timeout = job
+        .timeout
+        .unwrap_or(settings.timeout)
+        .min(settings.timeout);
+    let limits = Limits {
+        deadline: Instant::now() + timeout,
+        report_interval: settings.report_interval,
+    };
     let (environment, root) = match backend {
         Backend::Host => (
             Environment::Host,
@@ -90,7 +100,7 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         Backend::Container { image, platform } => {
             let name = format!("forgejo-runner-rs-{}-task-{}", settings.runner, task.id);
             let platform = platform.as_deref();
-            match start_container(settings, started, &name, &image, platform, reporter).await {
+            match start_container(settings, limits, &name, &image, platform, reporter).await {
                 Ok(container) => (
                     Environment::Container(container),
                     PathBuf::from(format!("/tmp/forgejo-runner/{}", task.id)),
@@ -112,7 +122,12 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         environment,
         directories,
     };
-    let outcome = execute(settings, started, &job, &place, contexts, &github, reporter).await;
+    reporter.plan(job.steps.len());
+    let actions = bring_actions(settings, limits, task.id, &job, &place, &github, reporter);
+    let outcome = match actions.await {
+        Ok(actions) => execute(limits, &job, &place, &actions, contexts, &github, reporter).await,
+        Err(outcome) => outcome,
+    };
     remove(&place.environment, place.directories.root(), task.id).await;
     outcome
 }
@@ -129,11 +144,38 @@ async fn remove(environment: &Environment, root: &Path, task: i64) {
     }
 }
 
-/// Starts the container of a job. Pulling its image can take long, so the task is reported
-/// meanwhile, and can be cancelled.
+/// Waits for something that can take long before the steps, such as pulling an image. The task
+/// is reported meanwhile, and can be cancelled or run out of time, `what` it was doing.
+async fn meanwhile<T>(
+    work: impl Future<Output = T>,
+    limits: Limits,
+    what: &str,
+    reporter: &mut Reporter<'_>,
+) -> Result<T, Outcome> {
+    tokio::pin!(work);
+    let limit = time::sleep_until(limits.deadline);
+    tokio::pin!(limit);
+    let mut ticks = time::interval(limits.report_interval);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            done = &mut work => return Ok(done),
+            () = &mut limit => {
+                reporter.log(format!("Timed out while {what}."));
+                return Err(Outcome::Failure);
+            }
+            _ = ticks.tick() => if matches!(reporter.sync().await, Ok(true)) {
+                reporter.log("The job was cancelled.");
+                return Err(Outcome::Cancelled);
+            }
+        }
+    }
+}
+
+/// Starts the container of a job.
 async fn start_container(
     settings: &Settings,
-    started: Instant,
+    limits: Limits,
     name: &str,
     image: &str,
     platform: Option<&str>,
@@ -142,29 +184,13 @@ async fn start_container(
     reporter.log(format!("Starting a container from {image}"));
     let engine = Engine::new(&settings.engine);
     let start = Container::start(engine.clone(), name, image, platform);
-    tokio::pin!(start);
-    let limit = time::sleep_until(started + settings.timeout);
-    tokio::pin!(limit);
-    let mut ticks = time::interval(settings.report_interval);
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let outcome = loop {
-        tokio::select! {
-            started = &mut start => match started {
-                Ok(container) => return Ok(container),
-                Err(error) => {
-                    reporter.log(format!("Cannot start the container: {}", describe(&error)));
-                    break Outcome::Failure;
-                }
-            },
-            () = &mut limit => {
-                reporter.log("Timed out while starting the container.");
-                break Outcome::Failure;
-            }
-            _ = ticks.tick() => if matches!(reporter.sync().await, Ok(true)) {
-                reporter.log("The job was cancelled.");
-                break Outcome::Cancelled;
-            }
+    let outcome = match meanwhile(start, limits, "starting the container", reporter).await {
+        Ok(Ok(container)) => return Ok(container),
+        Ok(Err(error)) => {
+            reporter.log(format!("Cannot start the container: {}", describe(&error)));
+            Outcome::Failure
         }
+        Err(outcome) => outcome,
     };
     // It may have been created before something went wrong. An engine that does not answer must
     // not delay the report, and the next job of this name removes what is left.
@@ -176,12 +202,47 @@ async fn start_container(
     Err(outcome)
 }
 
-/// Runs a job that has its directory.
-async fn execute(
+/// How long the job may still take, and how often it is reported meanwhile.
+#[derive(Clone, Copy)]
+struct Limits {
+    deadline: Instant,
+    report_interval: Duration,
+}
+
+/// Brings the actions that the steps of the job use.
+async fn bring_actions(
     settings: &Settings,
-    started: Instant,
+    limits: Limits,
+    task: i64,
     job: &Job,
     place: &Place,
+    github: &Map<String, Value>,
+    reporter: &mut Reporter<'_>,
+) -> Result<Vec<Option<Used>>, Outcome> {
+    let scratch = settings
+        .work_dir
+        .join(format!("{}-fetch-{task}", settings.runner));
+    let actions = actions::prepare(
+        job,
+        github,
+        &scratch,
+        &place.directories,
+        &place.environment,
+    );
+    meanwhile(actions, limits, "fetching actions", reporter)
+        .await?
+        .map_err(|problem| {
+            reporter.log(problem);
+            Outcome::Failure
+        })
+}
+
+/// Runs a job that has its directory and its actions.
+async fn execute(
+    limits: Limits,
+    job: &Job,
+    place: &Place,
+    actions: &[Option<Used>],
     mut contexts: Map<String, Value>,
     github: &Map<String, Value>,
     reporter: &mut Reporter<'_>,
@@ -195,7 +256,7 @@ async fn execute(
             return Outcome::Failure;
         }
     };
-    let outcome = steps::run(settings, started, job, place, &mut state, reporter).await;
+    let outcome = steps::run(limits, job, actions, place, &mut state, reporter).await;
     outputs::set(job, &state.after_the_steps(), reporter);
     outcome
 }

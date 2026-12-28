@@ -28,7 +28,16 @@ const INHERITED: [&str; 8] = [
     "PATH", "HOME", "USER", "SHELL", "LANG", "LC_ALL", "TMPDIR", "TZ",
 ];
 
-/// A script and what it leaves running. Its process group is killed when this is dropped.
+/// What a step runs.
+#[derive(Debug, Clone, Copy)]
+pub enum Program<'a> {
+    /// The script in `file`.
+    Script { shell: Shell, file: &'a Path },
+    /// The JavaScript in `file`, with the `node` on the `PATH` of the step.
+    Node { file: &'a Path },
+}
+
+/// A program and what it leaves running. Its process group is killed when this is dropped.
 #[derive(Debug)]
 pub struct Process {
     child: Child,
@@ -36,26 +45,20 @@ pub struct Process {
 }
 
 impl Process {
-    /// Starts the script in `file` with `shell`. The receiver gets the lines of stdout and stderr,
+    /// Starts `program`. The receiver gets the lines of stdout and stderr,
     /// in the order they were written.
     ///
     /// # Errors
     ///
-    /// Fails if the shell cannot be started.
+    /// Fails if the program cannot be started.
     pub fn start(
-        shell: Shell,
-        file: &Path,
+        program: Program<'_>,
         directory: &Path,
         env: &Env,
     ) -> io::Result<(Self, mpsc::Receiver<String>)> {
-        let mut command = match shell {
-            Shell::Default if on_path("bash") => bash(),
-            Shell::Default | Shell::Sh => {
-                let mut command = Command::new("sh");
-                command.arg("-e");
-                command
-            }
-            Shell::Bash => bash(),
+        let (mut command, file) = match program {
+            Program::Script { shell, file } => (interpreter(shell), file),
+            Program::Node { file } => (Command::new("node"), file),
         };
         // One pipe for both streams keeps their lines in order.
         let (reader, writer) = io::pipe()?;
@@ -122,6 +125,18 @@ impl Drop for Process {
     /// Ends what the script left running in the background.
     fn drop(&mut self) {
         self.signal(Signal::KILL);
+    }
+}
+
+fn interpreter(shell: Shell) -> Command {
+    match shell {
+        Shell::Default if on_path("bash") => bash(),
+        Shell::Default | Shell::Sh => {
+            let mut command = Command::new("sh");
+            command.arg("-e");
+            command
+        }
+        Shell::Bash => bash(),
     }
 }
 

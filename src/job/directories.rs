@@ -50,6 +50,11 @@ impl Directories {
         self.root.join("event.json")
     }
 
+    /// Where the action of the step `index` is unpacked.
+    pub(super) fn action(&self, index: usize) -> PathBuf {
+        self.root.join("actions").join(index.to_string())
+    }
+
     /// Where the script of the step `index` is written.
     pub(super) fn script(&self, index: usize) -> PathBuf {
         self.root.join(format!("step-{index}"))
@@ -77,5 +82,11 @@ impl Directories {
         env.insert("GITHUB_EVENT_PATH".to_owned(), event);
         env.insert("RUNNER_TEMP".to_owned(), temp);
         env.insert("RUNNER_OS".to_owned(), "Linux".to_owned());
+        let tools = self.root.join("tool-cache").display().to_string();
+        env.insert("RUNNER_TOOL_CACHE".to_owned(), tools);
+        let arch = contexts.get("runner").and_then(|runner| runner.get("arch"));
+        if let Some(arch) = arch.and_then(Value::as_str) {
+            env.insert("RUNNER_ARCH".to_owned(), arch.to_owned());
+        }
     }
 }
