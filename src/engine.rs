@@ -342,11 +342,26 @@ impl Engine {
         mode: u32,
     ) -> Result<(), EngineError> {
         let (directory, archive) = archive::pack(path, content, mode)?;
+        self.extract(container, Path::new(&directory), archive.into())
+            .await
+    }
+
+    /// Unpacks a tar archive into a directory of a container.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the directory does not exist or the engine refuses the archive.
+    pub async fn extract(
+        &self,
+        container: &str,
+        directory: &Path,
+        archive: Bytes,
+    ) -> Result<(), EngineError> {
         let path = format!(
             "/containers/{container}/archive?{}",
-            query(&[("path", &directory)])
+            query(&[("path", &directory.to_string_lossy())])
         );
-        let body = ("application/x-tar", Bytes::from(archive));
+        let body = ("application/x-tar", archive);
         time::timeout(TIMEOUT, async {
             let answer = http::send(&self.socket, Method::PUT, &path, Some(body)).await?;
             http::collect(answer, LARGEST_FILE).await

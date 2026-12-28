@@ -1,5 +1,6 @@
 //! A Forgejo Actions runner.
 
+pub mod action;
 pub mod client;
 pub mod commands;
 pub mod config;

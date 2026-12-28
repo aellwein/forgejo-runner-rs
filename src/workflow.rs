@@ -6,6 +6,8 @@ use std::{collections::BTreeMap, time::Duration};
 use serde::{Deserialize, de::IgnoredAny};
 use thiserror::Error;
 
+use crate::action::Reference;
+
 pub type Env = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,16 +18,29 @@ pub enum Shell {
     Sh,
 }
 
+/// What a step does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Run {
+    Script {
+        text: String,
+        shell: Shell,
+        working_directory: Option<String>,
+    },
+    Action {
+        reference: Reference,
+        /// The inputs of the action.
+        with: Env,
+    },
+}
+
 /// A step. Its values may hold expressions, which are evaluated when it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub id: Option<String>,
     pub condition: Option<String>,
-    pub script: String,
-    pub shell: Shell,
+    pub run: Run,
     /// The environment of the step alone.
     pub env: Env,
-    pub working_directory: Option<String>,
     pub timeout: Option<Duration>,
     pub continue_on_error: bool,
 }
@@ -112,6 +127,9 @@ struct RawJob {
 #[serde(rename_all = "kebab-case")]
 struct RawStep {
     run: Option<String>,
+    uses: Option<String>,
+    #[serde(default)]
+    with: Env,
     shell: Option<String>,
     #[serde(default)]
     env: Env,
@@ -130,6 +148,10 @@ struct RawStep {
 
 fn minutes(minutes: u64) -> Duration {
     Duration::from_secs(minutes.saturating_mul(60))
+}
+
+fn unsupported(what: &str) -> WorkflowError {
+    WorkflowError::Unsupported(what.to_owned())
 }
 
 fn refuse_keys(what: &str, keys: &BTreeMap<String, IgnoredAny>) -> Result<(), WorkflowError> {
@@ -165,24 +187,45 @@ impl Job {
             .into_iter()
             .map(|step| {
                 refuse_keys("step", &step.other)?;
-                let script = step
-                    .run
-                    .ok_or_else(|| WorkflowError::Unsupported("a step without `run`".to_owned()))?;
-                let shell = match step.shell.as_deref().or(shell.as_deref()) {
-                    None => Shell::Default,
-                    Some("bash") => Shell::Bash,
-                    Some("sh") => Shell::Sh,
-                    Some(other) => {
-                        return Err(WorkflowError::Unsupported(format!("the shell {other:?}")));
+                let run = match (step.run, step.uses) {
+                    (Some(text), None) => {
+                        if !step.with.is_empty() {
+                            return Err(unsupported("`with` of a step with `run`"));
+                        }
+                        let shell = match step.shell.as_deref().or(shell.as_deref()) {
+                            None => Shell::Default,
+                            Some("bash") => Shell::Bash,
+                            Some("sh") => Shell::Sh,
+                            Some(other) => {
+                                return Err(unsupported(&format!("the shell {other:?}")));
+                            }
+                        };
+                        Run::Script {
+                            text,
+                            shell,
+                            working_directory: step
+                                .working_directory
+                                .or_else(|| working_directory.clone()),
+                        }
                     }
+                    (None, Some(uses)) => {
+                        if step.shell.is_some() || step.working_directory.is_some() {
+                            return Err(unsupported("`shell` or `working-directory` with `uses`"));
+                        }
+                        let reference = Reference::parse(&uses)
+                            .ok_or_else(|| unsupported(&format!("`uses: {uses}`")))?;
+                        Run::Action {
+                            reference,
+                            with: step.with,
+                        }
+                    }
+                    _ => return Err(unsupported("a step without one of `run` and `uses`")),
                 };
                 Ok(Step {
                     id: step.id,
                     condition: step.condition,
-                    script,
-                    shell,
+                    run,
                     env: step.env,
-                    working_directory: step.working_directory.or_else(|| working_directory.clone()),
                     timeout: step.timeout_minutes.map(minutes),
                     continue_on_error: step.continue_on_error,
                 })
@@ -241,14 +284,17 @@ jobs:
         let [one, two] = job.steps.as_slice() else {
             panic!("two steps");
         };
-        assert_eq!(one.shell, Shell::Sh);
-        assert_eq!(one.working_directory.as_deref(), Some("outer"));
+        let script = |text: &str, shell, directory: &str| Run::Script {
+            text: text.to_owned(),
+            shell,
+            working_directory: Some(directory.to_owned()),
+        };
+        assert_eq!(one.run, script("echo one", Shell::Sh, "outer"));
         assert_eq!(job.env["B"], "job");
         assert_eq!(job.workflow_env["N"], "1");
         assert_eq!(job.workflow_env["T"], "true");
         assert!(one.env.is_empty());
-        assert_eq!(two.shell, Shell::Bash);
-        assert_eq!(two.working_directory.as_deref(), Some("inner"));
+        assert_eq!(two.run, script("echo two", Shell::Bash, "inner"));
         assert_eq!(two.env["C"], "step");
         assert!(two.continue_on_error && !one.continue_on_error);
         assert_eq!(two.timeout, Some(Duration::from_secs(60)));
@@ -268,11 +314,27 @@ jobs:
     }
 
     #[test]
+    fn reads_steps_that_use_actions() {
+        let job = parse(
+            "    runs-on: a\n    steps: [{ uses: actions/checkout@v4, with: { fetch-depth: 0 } }]",
+        )
+        .unwrap();
+        let action = Run::Action {
+            reference: Reference::parse("actions/checkout@v4").unwrap(),
+            with: Env::from([("fetch-depth".to_owned(), "0".to_owned())]),
+        };
+        assert_eq!(job.steps[0].run, action);
+    }
+
+    #[test]
     fn refuses_what_it_would_get_wrong() {
         for job in [
             "    runs-on: a\n    container: alpine\n    steps: [{ run: x }]",
             "    runs-on: a\n    strategy: {}\n    steps: [{ run: x }]",
-            "    runs-on: a\n    steps: [{ uses: actions/checkout@v4 }]",
+            "    runs-on: a\n    steps: [{ uses: ./local }]",
+            "    runs-on: a\n    steps: [{ uses: a/b@v1, run: x }]",
+            "    runs-on: a\n    steps: [{ uses: a/b@v1, shell: sh }]",
+            "    runs-on: a\n    steps: [{ run: x, with: { a: b } }]",
             "    runs-on: a\n    steps: [{ run: x, shell: python }]",
         ] {
             assert!(

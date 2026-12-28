@@ -10,6 +10,7 @@ pub(super) struct StepFiles {
     env: PathBuf,
     output: PathBuf,
     path: PathBuf,
+    state: PathBuf,
 }
 
 /// What a step wrote into its files.
@@ -18,6 +19,8 @@ pub(super) struct Written {
     pub(super) outputs: Env,
     /// Directories to add to `PATH`, in the order they were written.
     pub(super) paths: Vec<String>,
+    /// What an action keeps for its other programs.
+    pub(super) state: Env,
 }
 
 impl StepFiles {
@@ -27,6 +30,7 @@ impl StepFiles {
             env: file("env"),
             output: file("output"),
             path: file("path"),
+            state: file("state"),
         }
     }
 
@@ -36,6 +40,7 @@ impl StepFiles {
             ("ENV", &self.env),
             ("OUTPUT", &self.output),
             ("PATH", &self.path),
+            ("STATE", &self.state),
         ] {
             environment.create_file(path).await?;
             for prefix in ["GITHUB", "FORGEJO"] {
@@ -50,7 +55,9 @@ impl StepFiles {
         let env = parse(environment.read(&self.env).await?)?;
         let outputs = parse(environment.read(&self.output).await?)?;
         let paths = environment.read(&self.path).await?;
+        let state = parse(environment.read(&self.state).await?)?;
         Ok(Written {
+            state: state.into_iter().collect(),
             env,
             outputs: outputs.into_iter().collect(),
             paths: paths

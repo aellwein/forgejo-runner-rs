@@ -1,12 +1,14 @@
 //! What the steps of a job share and pass on to each other: the contexts and the environment.
 
+use std::path::PathBuf;
+
 use serde_json::{Map, Value, json};
 
 use crate::{
     expression::{ExpressionError, Scope, Status},
-    job::files::Written,
+    job::{actions::Used, files::Written},
     report::{Outcome, Reporter},
-    workflow::{Env, Job, Step},
+    workflow::{Env, Job, Run, Shell, Step},
 };
 
 pub(super) struct State {
@@ -23,9 +25,75 @@ pub(super) struct State {
 
 /// A step with its expressions evaluated.
 pub(super) struct Prepared {
-    pub(super) script: String,
     pub(super) env: Env,
-    pub(super) working_directory: Option<String>,
+    pub(super) work: Work,
+}
+
+pub(super) enum Work {
+    Script {
+        text: String,
+        shell: Shell,
+        working_directory: Option<String>,
+    },
+    /// The JavaScript file of an action.
+    Node { file: PathBuf },
+}
+
+/// Which of the programs of a step runs. A script has only the main one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    Pre,
+    Main,
+    Post,
+}
+
+/// The variable in which an action finds its input `name`.
+fn input_variable(name: &str) -> String {
+    let name: String = name
+        .to_uppercase()
+        .chars()
+        .map(|c| match c {
+            'A'..='Z' | '0'..='9' | '-' => c,
+            _ => '_',
+        })
+        .collect();
+    format!("INPUT_{name}")
+}
+
+/// Adds what an action gets: its inputs, what its earlier programs saved, and where it is.
+fn show_action(
+    env: &mut Env,
+    used: &Used,
+    with: &Env,
+    saved: &Env,
+    scope: &Scope<'_>,
+) -> Result<(), ExpressionError> {
+    let mut inputs = Env::new();
+    for (name, value) in with {
+        inputs.insert(input_variable(name), scope.interpolate(value)?);
+    }
+    for (name, input) in &used.manifest.inputs {
+        let variable = input_variable(name);
+        if let Some(default) = &input.default
+            && !inputs.contains_key(&variable)
+        {
+            inputs.insert(variable, scope.interpolate(default)?);
+        }
+    }
+    env.extend(inputs);
+    for (name, value) in saved {
+        env.insert(format!("STATE_{name}"), value.clone());
+    }
+    let reference = &used.reference;
+    let repository = format!("{}/{}", reference.owner, reference.repository);
+    for (name, value) in [
+        ("PATH", used.directory.display().to_string()),
+        ("REPOSITORY", repository),
+        ("REF", reference.git_ref.clone()),
+    ] {
+        env.insert(format!("GITHUB_ACTION_{name}"), value);
+    }
+    Ok(())
 }
 
 fn result_name(outcome: Outcome) -> &'static str {
@@ -90,12 +158,36 @@ impl State {
         self.contexts.insert("env".to_owned(), json!(env));
     }
 
-    /// Evaluates a step of a job that stands at `outcome`. `None` if its condition is false.
+    /// Evaluates the `phase` of a step of a job that stands at `outcome`. `used` is its action,
+    /// if it uses one, and `saved` what that kept. `None` if there is nothing to run, as the
+    /// condition is false or the action has no such program.
     pub(super) fn prepare(
         &mut self,
         step: &Step,
+        used: Option<&Used>,
+        phase: Phase,
+        saved: &Env,
         outcome: Outcome,
     ) -> Result<Option<Prepared>, ExpressionError> {
+        let node = used.map(|used| &used.manifest.node);
+        // What runs before and after the steps does so unless its action says otherwise.
+        let (program, condition) = match phase {
+            Phase::Main => (node.map(|node| &node.main), step.condition.as_deref()),
+            Phase::Pre => (
+                node.and_then(|node| node.pre.as_ref()),
+                node.and_then(|node| node.pre_if.as_deref())
+                    .or(Some("always()")),
+            ),
+            Phase::Post => (
+                node.and_then(|node| node.post.as_ref()),
+                node.and_then(|node| node.post_if.as_deref())
+                    .or(Some("always()")),
+            ),
+        };
+        if phase != Phase::Main && program.is_none() {
+            return Ok(None);
+        }
+
         let status = status_of(outcome);
         self.contexts
             .insert("steps".to_owned(), self.steps.clone().into());
@@ -107,15 +199,34 @@ impl State {
         env.extend(interpolate_env(&step.env, &self.scope(status))?);
         self.show_env(&env);
         let scope = self.scope(status);
-        if !scope.condition(step.condition.as_deref())? {
+        if !scope.condition(condition)? {
             return Ok(None);
         }
-        let script = scope.interpolate(&step.script)?;
-        let working_directory = step
-            .working_directory
-            .as_deref()
-            .map(|directory| scope.interpolate(directory))
-            .transpose()?;
+        let work = match (&step.run, used, program) {
+            (
+                Run::Script {
+                    text,
+                    shell,
+                    working_directory,
+                },
+                ..,
+            ) => Work::Script {
+                text: scope.interpolate(text)?,
+                shell: *shell,
+                working_directory: working_directory
+                    .as_deref()
+                    .map(|directory| scope.interpolate(directory))
+                    .transpose()?,
+            },
+            (Run::Action { with, .. }, Some(used), Some(program)) => {
+                show_action(&mut env, used, with, saved, &scope)?;
+                Work::Node {
+                    file: used.directory.join(program),
+                }
+            }
+            // Every action is brought before the first step.
+            (Run::Action { .. }, ..) => return Ok(None),
+        };
         if !self.paths.is_empty() {
             let path = env
                 .get("PATH")
@@ -125,11 +236,7 @@ impl State {
             let path = format!("{}:{path}", self.paths.join(":"));
             env.insert("PATH".to_owned(), path);
         }
-        Ok(Some(Prepared {
-            script,
-            env,
-            working_directory,
-        }))
+        Ok(Some(Prepared { env, work }))
     }
 
     /// Takes over the environment and the paths that a step wrote.

@@ -6,8 +6,9 @@
 A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner written in Rust, rewritten
 from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
-**Status:** it runs `run` steps on the host or in a container, with `if`, expressions and secrets. A job
-that needs anything else, such as `uses:` or a matrix, fails and says why.
+**Status:** it runs `run` steps and JavaScript actions on the host or in a container, with `if`,
+expressions and secrets. A job that needs anything else, such as a composite action or a matrix, fails
+and says why.
 
 ## Scope
 
@@ -39,17 +40,32 @@ A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Withou
 
 ## What a workflow can use
 
+- **Steps** with `run`, and `uses` for [JavaScript actions](#actions).
 - **Expressions** in `run`, `env`, `working-directory`, `runs-on`, `if` and job `outputs`, with the
   contexts `github` (or `forgejo`), `env`, `secrets`, `vars`, `needs`, `inputs`, `steps`, `job` and
   `runner`.
 - **Functions:** `contains`, `startsWith`, `endsWith`, `format`, `join`, `toJSON`, `fromJSON`, `success`,
   `failure`, `always` and `cancelled`. `hashFiles` is not there yet.
-- **Files:** `GITHUB_OUTPUT`, `GITHUB_ENV` and `GITHUB_PATH`, also under `FORGEJO_` names.
-- **Commands:** `::add-mask::`, `::stop-commands::` and those that Forgejo shows itself, such as
+- **Files:** `GITHUB_OUTPUT`, `GITHUB_ENV`, `GITHUB_PATH` and `GITHUB_STATE`, also under `FORGEJO_` names.
+- **Commands:** `::add-mask::`, `::save-state::`, `::stop-commands::` and those that Forgejo shows itself, such as
   `::error::` and `::group::`. As in Forgejo Runner, `set-output`, `set-env` and `add-path` are ignored.
 
 Secrets and tokens show as `***` in the log. This finds their exact text only: a secret that a step
 encodes or cuts apart is not recognised.
+
+## Actions
+
+`uses: owner/repository[/path]@ref` names a tag, a branch or a full commit hash. It is fetched from the
+default actions instance of Forgejo, or from the instance in `uses: https://host/owner/repository@ref`.
+The runner fetches over HTTP itself and needs no `git` for that.
+
+- The job needs `node` on its `PATH`: in its image, or on the host for a `host` label. The version that
+  an action asks for (`node16`, `node20` and so on) is not checked.
+- The token of the job is sent only to the instance of the job. For an instance served over `http` it is
+  sent in clear text.
+- `pre`, `main` and `post` run with `pre-if` and `post-if`.
+- Actions are fetched anew for every job.
+- Composite actions, Docker actions and local actions (`uses: ./path`) are not supported yet.
 
 ## Jobs in containers
 
@@ -78,7 +94,8 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] `run` steps on the host, cancellation and timeouts
 - [x] Expressions, contexts, workflow commands and secret masking
 - [x] Containers through the Docker-compatible API
-- [ ] JavaScript, composite and Docker actions
+- [x] JavaScript actions
+- [ ] Composite, Docker and local actions
 - [ ] Cache and artifact support
 - [ ] Matrix, service containers and reusable workflows
 - [ ] The rest of the workflow syntax
@@ -91,6 +108,9 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo llvm-cov   # coverage, needs cargo-llvm-cov
 ```
+
+The tests of actions need `git` and `node`. Those that need a container engine run if
+`FORGEJO_RUNNER_TEST_ENGINE` names its socket.
 
 ## Contributing
 
