@@ -25,6 +25,30 @@ fn says_what_is_missing() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("FORGEJO_INSTANCE_URL is not set"));
 }
 
+/// As the first process the binary runs itself once more, see `init`. It takes a namespace of its
+/// own to be the first, so this does nothing where one cannot be had.
+#[cfg(target_os = "linux")]
+#[test]
+fn reports_the_end_of_the_runner_as_the_first_process() {
+    let unshare = || {
+        let mut command = Command::new("unshare");
+        command.args(["--user", "--map-root-user", "--pid", "--fork"]);
+        command
+    };
+    if !unshare().arg("true").status().is_ok_and(|s| s.success()) {
+        return;
+    }
+
+    let output = unshare()
+        .arg(BINARY)
+        .env_remove(config::URL)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("FORGEJO_INSTANCE_URL is not set"));
+}
+
 #[tokio::test]
 async fn declares_polls_and_stops_on_sigterm() {
     let server = MockServer::start().await;

@@ -30,6 +30,9 @@ user 65532. For `host` labels, copy the binary into an image of your own:
 COPY --from=ghcr.io/aellwein/forgejo-runner-rs:<version>@sha256:<digest> /bin/forgejo-runner /bin/
 ```
 
+The runner needs no init in front of it. As the first process of a container it runs itself once more
+as a child, waits for the processes that host jobs leave behind, and passes signals on.
+
 To release, set the version in `Cargo.toml` and push a tag of the same name, such as `0.1.0`.
 
 ## Configuration

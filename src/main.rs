@@ -1,9 +1,13 @@
-use std::{env, io, time::Duration};
+use std::{
+    env, io,
+    process::{self, ExitCode},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use forgejo_runner::{
-    client::Client, config::Config, engine::Engine, job::Settings, label::Backend, poll::Poller,
-    proto::runner::DeclareRequest,
+    client::Client, config::Config, engine::Engine, init, job::Settings, label::Backend,
+    poll::Poller, proto::runner::DeclareRequest,
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -12,8 +16,18 @@ use tokio::{
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
+fn main() -> Result<ExitCode> {
+    if process::id() == 1 {
+        let code = init::run().context("cannot run as the first process")?;
+        return Ok(ExitCode::from(code));
+    }
+    serve()?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Declares the runner and runs the tasks of the server until it is told to stop.
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),

@@ -40,6 +40,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      # A test runs the binary as the first process of a user namespace, which Ubuntu forbids.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Test
         run: cargo test --locked
 
@@ -74,6 +78,10 @@ jobs:
         uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-llvm-cov
+
+      # A test runs the binary as the first process of a user namespace, which Ubuntu forbids.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Generate coverage report
         run: cargo llvm-cov --locked --lcov --output-path lcov.info
