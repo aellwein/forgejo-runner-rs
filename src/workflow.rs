@@ -5,6 +5,7 @@
 //! The job of a task, parsed from its workflow. Only what can be run faithfully is accepted:
 //! anything else is an error, so that no condition or setting is silently ignored.
 
+mod service;
 mod strategy;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -14,8 +15,8 @@ use thiserror::Error;
 
 use crate::action::Uses;
 
-use self::strategy::RawStrategy;
-pub use self::strategy::Strategy;
+use self::{service::RawService, strategy::RawStrategy};
+pub use self::{service::Service, strategy::Strategy};
 
 pub type Env = BTreeMap<String, String>;
 
@@ -64,6 +65,7 @@ pub struct Job {
     pub steps: Vec<Step>,
     pub timeout: Option<Duration>,
     pub strategy: Strategy,
+    pub services: Vec<Service>,
 }
 
 #[derive(Debug, Error)]
@@ -122,6 +124,8 @@ struct RawJob {
     outputs: Env,
     #[serde(default)]
     strategy: RawStrategy,
+    #[serde(default)]
+    services: BTreeMap<String, RawService>,
     // These do not change how the steps run.
     #[serde(rename = "name")]
     _name: Option<IgnoredAny>,
@@ -252,6 +256,10 @@ impl Job {
             .map(|step| Step::read(step, shell.as_deref(), working_directory.as_deref()))
             .collect::<Result<Vec<_>, _>>()?;
 
+        let services = job.services.into_iter();
+        let services = services.map(|(id, service)| service.read(id));
+        let services = services.collect::<Result<_, _>>();
+
         Ok(Self {
             condition: job.condition,
             runs_on: match job.runs_on {
@@ -264,6 +272,7 @@ impl Job {
             steps,
             timeout: job.timeout_minutes.map(minutes),
             strategy: job.strategy.read()?,
+            services: services?,
         })
     }
 }

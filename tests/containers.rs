@@ -42,6 +42,9 @@ async fn warm_up(socket: &str) {
         env: &BTreeMap::new(),
         directory: None,
         share: Share::Volume("/shared"),
+        network: None,
+        ports: &[],
+        health: None,
     };
     engine.create(&name, &spec, None).await.unwrap();
     engine.remove(&name).await.unwrap();

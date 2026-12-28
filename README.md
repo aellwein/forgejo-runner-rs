@@ -7,8 +7,8 @@ A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner writte
 from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
 **Status:** it runs `run` steps and JavaScript, composite and Docker actions on the host or in a
-container, with `if`, matrices, expressions and secrets. A job that needs anything else, such as a service
-container, fails and says why.
+container, with `if`, matrices, service containers, expressions and secrets. A job that needs anything
+else, such as a reusable workflow, fails and says why.
 
 ## Scope
 
@@ -88,6 +88,20 @@ The runner fetches over HTTP itself and needs no `git` for that.
   variables. `actions/upload-artifact` and `download-artifact` from version 4 on refuse servers other
   than GitHub; use `https://code.forgejo.org/forgejo/upload-artifact@v4` and `download-artifact@v4`.
 - [Docker actions](#docker-actions) need a container engine.
+
+### Service containers
+
+The `services` of a job run from before its first step until after its last one, in a network of their
+own. This needs a [container engine](#container-engine).
+
+- A job in a container finds a service by its name, such as `db:5432`.
+- A job on the host reaches the ports that a service publishes, at `127.0.0.1` if the engine is on the same
+  machine or pod. `job.services.<name>.ports['5432']` says which port it got.
+- A service may set `image`, `env`, `ports`, `cmd` and `options`. An empty `image` stands for no service.
+- `options` may only set the health check: `--health-cmd`, `--health-interval`, `--health-timeout`,
+  `--health-retries` and `--health-start-period`. `volumes` and `credentials` are not supported.
+- The job starts once every service with a health check, of its own or of its image, passes it. The runner
+  runs the check itself, as Podman without systemd does not. A service without one is not waited for.
 
 ### Docker actions
 
@@ -193,7 +207,8 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] Artifacts
 - [x] Cache
 - [x] Matrix
-- [ ] Service containers and reusable workflows
+- [x] Service containers
+- [ ] Reusable workflows
 - [ ] The rest of the workflow syntax
 
 ## Development

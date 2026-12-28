@@ -278,8 +278,8 @@ impl State {
         let status = status_of(outcome);
         self.contexts
             .insert("steps".to_owned(), self.steps.clone().into());
-        self.contexts
-            .insert("job".to_owned(), json!({ "status": result_name(outcome) }));
+        let job = self.contexts.entry("job").or_insert_with(|| json!({}));
+        job["status"] = result_name(outcome).into();
         // The condition sees the environment of the step.
         let mut env = self.env.clone();
         self.show_env(&env);
