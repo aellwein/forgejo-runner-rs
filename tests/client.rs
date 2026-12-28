@@ -1,7 +1,10 @@
 use forgejo_runner::{
     client::{Client, ClientError},
     config::{self, Config},
-    proto::runner::{DeclareRequest, DeclareResponse, Runner},
+    proto::{
+        ping::PingResponse,
+        runner::{DeclareRequest, DeclareResponse, Runner},
+    },
 };
 use prost::Message;
 use wiremock::{
@@ -87,4 +90,40 @@ async fn does_not_follow_redirects() {
 
     assert!(client(&server).declare(&request()).await.is_err());
     assert!(elsewhere.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn pings() {
+    let server = MockServer::start().await;
+    let answer = PingResponse {
+        data: "hello".to_owned(),
+    };
+    Mock::given(path("/api/actions/ping.v1.PingService/Ping"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(answer.encode_to_vec()))
+        .mount(&server)
+        .await;
+
+    assert_eq!(client(&server).ping("hello").await.unwrap(), answer);
+}
+
+#[tokio::test]
+async fn knows_which_errors_can_pass() {
+    let server = MockServer::start().await;
+    for (status, transient) in [(503, true), (429, true), (401, false)] {
+        server.reset().await;
+        Mock::given(path(DECLARE))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        let error = client(&server).declare(&request()).await.unwrap_err();
+        assert_eq!(error.is_transient(), transient, "status {status}");
+    }
+
+    server.reset().await;
+    Mock::given(path(DECLARE))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not protobuf"))
+        .mount(&server)
+        .await;
+    let error = client(&server).declare(&request()).await.unwrap_err();
+    assert!(!error.is_transient());
 }
