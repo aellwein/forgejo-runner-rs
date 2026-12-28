@@ -4,6 +4,7 @@ pub mod client;
 pub mod commands;
 pub mod config;
 pub mod context;
+pub mod engine;
 pub mod expression;
 pub mod job;
 pub mod label;

@@ -19,6 +19,8 @@ scope.
 
 - **Format and lint.** `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` pass.
 - **Test.** `cargo test` passes, and a change of behavior comes with a test that fails without it.
+  The tests of containers do nothing unless `FORGEJO_RUNNER_TEST_ENGINE` names the socket of Docker or
+  Podman, as CI does.
 - **No panics on input.** Data from the server, a workflow or a container ends in an error, not in
   `unwrap` or `expect`.
 - **No unsafe code.** The crate forbids it.

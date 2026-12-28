@@ -8,12 +8,11 @@ use tokio::time::Instant;
 
 use crate::{
     job::{
-        Settings,
-        directories::Directories,
+        Place, Settings,
+        environment::Control,
         script::{self, End, Script},
         state::{Prepared, State},
     },
-    process::Process,
     report::{Outcome, Reporter},
     workflow::{Env, Job, Step},
 };
@@ -23,17 +22,18 @@ const CLEANUP: Duration = Duration::from_secs(5 * 60);
 
 /// The job whose steps are running.
 struct Run<'a> {
-    directories: &'a Directories,
+    place: &'a Place,
     report_interval: Duration,
     deadline: Instant,
     /// What steps leave running lives until the job ends.
-    processes: Vec<Process>,
+    finished: Vec<Control>,
 }
 
 pub(super) async fn run(
     settings: &Settings,
+    started: Instant,
     job: &Job,
-    directories: &Directories,
+    place: &Place,
     state: &mut State,
     reporter: &mut Reporter<'_>,
 ) -> Outcome {
@@ -42,10 +42,10 @@ pub(super) async fn run(
         .unwrap_or(settings.timeout)
         .min(settings.timeout);
     let mut run = Run {
-        directories,
+        place,
         report_interval: settings.report_interval,
-        deadline: Instant::now() + timeout,
-        processes: Vec::new(),
+        deadline: started + timeout,
+        finished: Vec::new(),
     };
     reporter.plan(job.steps.len());
 
@@ -111,14 +111,14 @@ impl Run<'_> {
         }
 
         let started = SystemTime::now();
-        let files = self.directories.files(index);
+        let files = self.place.directories.files(index);
         let mut env = prepared.env;
-        let end = match files.create(&mut env).await {
+        let end = match files.create(&mut env, &self.place.environment).await {
             Ok(()) => {
-                let workspace = self.directories.workspace();
+                let workspace = self.place.directories.workspace();
                 let script = Script {
                     shell: step.shell,
-                    file: self.directories.script(index),
+                    file: self.place.directories.script(index),
                     text: prepared.script,
                     directory: match &prepared.working_directory {
                         Some(directory) => workspace.join(directory),
@@ -129,7 +129,13 @@ impl Run<'_> {
                     cancellable: !cancelled,
                     report_interval: self.report_interval,
                 };
-                script::run(script, &mut self.processes, reporter).await
+                script::run(
+                    script,
+                    &self.place.environment,
+                    &mut self.finished,
+                    reporter,
+                )
+                .await
             }
             Err(error) => Err(error),
         };
@@ -153,7 +159,7 @@ impl Run<'_> {
         };
 
         let mut outputs = Env::new();
-        match files.read().await {
+        match files.read(&self.place.environment).await {
             Ok(mut written) => {
                 outputs = mem::take(&mut written.outputs);
                 state.apply(written, reporter);

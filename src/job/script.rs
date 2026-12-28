@@ -8,7 +8,7 @@ use tracing::warn;
 
 use crate::{
     commands::{Commands, Line},
-    process::Process,
+    job::environment::{Control, Environment, Running},
     report::Reporter,
     workflow::{Env, Shell},
 };
@@ -40,15 +40,20 @@ pub(super) enum End {
     TimedOut,
 }
 
-/// Runs `script`. What it leaves running is added to `processes`.
+/// Runs `script`. What it leaves running is kept by `finished`.
 pub(super) async fn run(
     script: Script,
-    processes: &mut Vec<Process>,
+    environment: &Environment,
+    finished: &mut Vec<Control>,
     reporter: &mut Reporter<'_>,
 ) -> io::Result<End> {
-    tokio::fs::write(&script.file, &script.text).await?;
-    let (mut process, mut output) =
-        Process::start(script.shell, &script.file, &script.directory, &script.env)?;
+    environment.write(&script.file, &script.text).await?;
+    let Running {
+        mut output,
+        mut control,
+    } = environment
+        .start(script.shell, &script.file, &script.directory, &script.env)
+        .await?;
 
     let mut commands = Commands::default();
     let mut ticks = time::interval(script.report_interval);
@@ -73,7 +78,7 @@ pub(super) async fn run(
                 }
                 None => reading = false,
             },
-            ended = process.wait(), if status.is_none() => {
+            ended = control.wait(), if status.is_none() => {
                 status = Some(ended?);
                 drain_end = Instant::now() + DRAIN;
                 wake.as_mut().reset(Instant::now() + QUIET);
@@ -88,7 +93,7 @@ pub(super) async fn run(
         }
     };
     if let Some(end) = stop {
-        process.stop().await;
+        control.stop().await;
         // What the script wrote while it was stopping may still be on its way.
         let rest = async {
             while let Ok(Some(line)) = time::timeout(QUIET, output.recv()).await {
@@ -99,8 +104,8 @@ pub(super) async fn run(
         let _ = time::timeout(DRAIN, rest).await;
         return Ok(end);
     }
-    processes.push(process);
-    Ok(if status.is_some_and(|status| status.success()) {
+    finished.push(control);
+    Ok(if status == Some(true) {
         End::Succeeded
     } else {
         End::Failed

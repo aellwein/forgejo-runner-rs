@@ -1,7 +1,5 @@
 //! What the steps of a job share and pass on to each other: the contexts and the environment.
 
-use std::env;
-
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -15,6 +13,8 @@ pub(super) struct State {
     /// Holds secrets, so it must not be logged.
     contexts: Map<String, Value>,
     env: Env,
+    /// The `PATH` of a step that sets none.
+    path: Option<String>,
     /// Directories that steps added to `PATH`, the latest first.
     paths: Vec<String>,
     /// The `steps` context.
@@ -59,11 +59,13 @@ impl State {
     pub(super) fn new(
         contexts: Map<String, Value>,
         env: Env,
+        path: Option<String>,
         job: &Job,
     ) -> Result<Self, ExpressionError> {
         let mut state = Self {
             contexts,
             env,
+            path,
             paths: Vec::new(),
             steps: Map::new(),
         };
@@ -118,7 +120,7 @@ impl State {
             let path = env
                 .get("PATH")
                 .cloned()
-                .or_else(|| env::var("PATH").ok())
+                .or_else(|| self.path.clone())
                 .unwrap_or_default();
             let path = format!("{}:{path}", self.paths.join(":"));
             env.insert("PATH".to_owned(), path);

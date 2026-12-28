@@ -1,6 +1,7 @@
 //! Runs one task: prepares its job and its directory, runs the steps and sets the outputs.
 
 mod directories;
+mod environment;
 mod files;
 mod outputs;
 mod prepare;
@@ -8,19 +9,32 @@ mod script;
 mod state;
 mod steps;
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use serde_json::{Map, Value};
+use tokio::time::{self, Instant, MissedTickBehavior};
 use tracing::warn;
+use uuid::Uuid;
 
-use self::{directories::Directories, state::State};
+use self::{
+    directories::Directories,
+    environment::{Container, Environment, describe},
+    state::State,
+};
 use crate::{
     context,
-    label::Label,
+    engine::Engine,
+    label::{Backend, Label},
     proto::runner::Task,
     report::{Outcome, Reporter},
     workflow::Job,
 };
+
+/// How long to wait for the engine to remove a container that did not start.
+const CLEANUP: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -31,6 +45,10 @@ pub struct Settings {
     pub timeout: Duration,
     /// How often the log and the state of a running task are sent.
     pub report_interval: Duration,
+    /// The socket of the container engine.
+    pub engine: PathBuf,
+    /// Tells the containers of this runner from those of others that share the engine.
+    pub runner: Uuid,
 }
 
 /// Runs `task` and writes its log and the state of its steps to `reporter`.
@@ -50,8 +68,8 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
     ));
 
     let contexts = context::of_task(task, &github);
-    let job = match prepare::job(task, &settings.labels, &contexts) {
-        Ok(Some(job)) => job,
+    let (job, backend) = match prepare::job(task, &settings.labels, &contexts) {
+        Ok(Some(prepared)) => prepared,
         Ok(None) => {
             reporter.log("The condition of the job is false, so it is skipped.");
             return Outcome::Skipped;
@@ -62,41 +80,122 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         }
     };
 
-    let root = settings.work_dir.join(task.id.to_string());
+    // Starting a container is part of the job, so the time limit covers it.
+    let started = Instant::now();
+    let (environment, root) = match backend {
+        Backend::Host => (
+            Environment::Host,
+            settings.work_dir.join(task.id.to_string()),
+        ),
+        Backend::Container { image, platform } => {
+            let name = format!("forgejo-runner-rs-{}-task-{}", settings.runner, task.id);
+            let platform = platform.as_deref();
+            match start_container(settings, started, &name, &image, platform, reporter).await {
+                Ok(container) => (
+                    Environment::Container(container),
+                    PathBuf::from(format!("/tmp/forgejo-runner/{}", task.id)),
+                ),
+                Err(outcome) => return outcome,
+            }
+        }
+    };
     let event = github.get("event").unwrap_or(&Value::Null);
-    let directories = match Directories::create(root, event).await {
+    let directories = match Directories::create(root.clone(), event, &environment).await {
         Ok(directories) => directories,
         Err(error) => {
             reporter.log(format!("Cannot create the workspace: {error}"));
+            remove(&environment, &root, task.id).await;
             return Outcome::Failure;
         }
     };
-    let outcome = execute(settings, &job, &directories, contexts, &github, reporter).await;
-    if let Err(error) = directories.remove().await {
-        warn!(task = task.id, %error, "cannot remove the workspace");
-    }
+    let place = Place {
+        environment,
+        directories,
+    };
+    let outcome = execute(settings, started, &job, &place, contexts, &github, reporter).await;
+    remove(&place.environment, place.directories.root(), task.id).await;
     outcome
+}
+
+/// Where a job runs, and its directory there.
+struct Place {
+    environment: Environment,
+    directories: Directories,
+}
+
+async fn remove(environment: &Environment, root: &Path, task: i64) {
+    if let Err(error) = environment.remove(root).await {
+        warn!(task, %error, "cannot remove the workspace");
+    }
+}
+
+/// Starts the container of a job. Pulling its image can take long, so the task is reported
+/// meanwhile, and can be cancelled.
+async fn start_container(
+    settings: &Settings,
+    started: Instant,
+    name: &str,
+    image: &str,
+    platform: Option<&str>,
+    reporter: &mut Reporter<'_>,
+) -> Result<Container, Outcome> {
+    reporter.log(format!("Starting a container from {image}"));
+    let engine = Engine::new(&settings.engine);
+    let start = Container::start(engine.clone(), name, image, platform);
+    tokio::pin!(start);
+    let limit = time::sleep_until(started + settings.timeout);
+    tokio::pin!(limit);
+    let mut ticks = time::interval(settings.report_interval);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let outcome = loop {
+        tokio::select! {
+            started = &mut start => match started {
+                Ok(container) => return Ok(container),
+                Err(error) => {
+                    reporter.log(format!("Cannot start the container: {}", describe(&error)));
+                    break Outcome::Failure;
+                }
+            },
+            () = &mut limit => {
+                reporter.log("Timed out while starting the container.");
+                break Outcome::Failure;
+            }
+            _ = ticks.tick() => if matches!(reporter.sync().await, Ok(true)) {
+                reporter.log("The job was cancelled.");
+                break Outcome::Cancelled;
+            }
+        }
+    };
+    // It may have been created before something went wrong. An engine that does not answer must
+    // not delay the report, and the next job of this name removes what is left.
+    match time::timeout(CLEANUP, engine.remove(name)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => warn!(error = %describe(&error), "cannot remove the container"),
+        Err(_) => warn!("timed out while removing the container"),
+    }
+    Err(outcome)
 }
 
 /// Runs a job that has its directory.
 async fn execute(
     settings: &Settings,
+    started: Instant,
     job: &Job,
-    directories: &Directories,
+    place: &Place,
     mut contexts: Map<String, Value>,
     github: &Map<String, Value>,
     reporter: &mut Reporter<'_>,
 ) -> Outcome {
     let mut env = context::default_env(github);
-    directories.describe(&mut contexts, &mut env);
-    let mut state = match State::new(contexts, env, job) {
+    place.directories.describe(&mut contexts, &mut env);
+    let mut state = match State::new(contexts, env, place.environment.path(), job) {
         Ok(state) => state,
         Err(error) => {
             reporter.log(format!("Cannot set the environment of the job: {error}."));
             return Outcome::Failure;
         }
     };
-    let outcome = steps::run(settings, job, directories, &mut state, reporter).await;
+    let outcome = steps::run(settings, started, job, place, &mut state, reporter).await;
     outputs::set(job, &state.after_the_steps(), reporter);
     outcome
 }

@@ -27,12 +27,13 @@ fn status_of_needs(task: &Task) -> Status {
     }
 }
 
-/// `None` if the condition of the job is false, an error with the reason if it cannot run.
+/// The job and where it runs. `None` if its condition is false, an error with the reason if it
+/// cannot run.
 pub(super) fn job(
     task: &Task,
     labels: &[Label],
     contexts: &Map<String, Value>,
-) -> Result<Option<Job>, String> {
+) -> Result<Option<(Job, Backend)>, String> {
     let payload = task.workflow_payload.as_deref().unwrap_or_default();
     let payload = str::from_utf8(payload).map_err(|_| "The workflow is not UTF-8.")?;
     let job = Job::parse(payload).map_err(|error| cannot(&error))?;
@@ -56,11 +57,5 @@ pub(super) fn job(
         .iter()
         .find_map(|name| labels.iter().find(|label| label.name == *name))
         .ok_or_else(|| format!("No label of this runner matches {runs_on:?}."))?;
-    match label.backend {
-        Backend::Host => Ok(Some(job)),
-        Backend::Container { .. } => Err(format!(
-            "Cannot run this job: the label {:?} asks for a container, which is not supported yet.",
-            label.name
-        )),
-    }
+    Ok(Some((job, label.backend.clone())))
 }
