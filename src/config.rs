@@ -1,0 +1,205 @@
+//! Configuration from environment variables, such as those filled from a Kubernetes secret.
+
+use std::{fmt, fs, io, path::PathBuf, str::FromStr};
+
+use reqwest::header::HeaderValue;
+use thiserror::Error;
+use url::Url;
+use uuid::Uuid;
+
+use crate::label::{Label, LabelError};
+
+pub const URL: &str = "FORGEJO_INSTANCE_URL";
+pub const UUID: &str = "FORGEJO_RUNNER_UUID";
+pub const TOKEN: &str = "FORGEJO_RUNNER_TOKEN";
+pub const TOKEN_FILE: &str = "FORGEJO_RUNNER_TOKEN_FILE";
+pub const LABELS: &str = "FORGEJO_RUNNER_LABELS";
+
+/// The address of a Forgejo instance: an http or https URL with a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerUrl(Url);
+
+impl ServerUrl {
+    /// Whether requests, and with them the token, are encrypted.
+    #[must_use]
+    pub fn is_encrypted(&self) -> bool {
+        self.0.scheme() == "https"
+    }
+
+    /// The URL of `path` below the instance, which may itself live below a path.
+    pub(crate) fn join(&self, path: &str) -> String {
+        format!("{}/{path}", self.0.as_str().trim_end_matches('/'))
+    }
+}
+
+impl FromStr for ServerUrl {
+    type Err = ConfigError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Url::parse(text)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+            .map(Self)
+            .ok_or(ConfigError::Url)
+    }
+}
+
+/// The secret of the runner, fit to be sent as a header. Its `Debug` form does not show it.
+#[derive(Clone)]
+pub struct Token(HeaderValue);
+
+impl Token {
+    pub(crate) fn header(&self) -> HeaderValue {
+        self.0.clone()
+    }
+}
+
+impl FromStr for Token {
+    type Err = ConfigError;
+
+    fn from_str(secret: &str) -> Result<Self, Self::Err> {
+        let mut value = HeaderValue::from_str(secret).map_err(|_| ConfigError::Token)?;
+        value.set_sensitive(true);
+        Ok(Self(value))
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Token([redacted])")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub url: ServerUrl,
+    pub uuid: Uuid,
+    pub token: Token,
+    pub labels: Vec<Label>,
+}
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("{0} is not set")]
+    Missing(&'static str),
+    #[error("set either {TOKEN} or {TOKEN_FILE}, not both")]
+    TwoTokens,
+    #[error("cannot read the token file {path}")]
+    TokenFile { path: PathBuf, source: io::Error },
+    #[error("{URL} must be an http or https URL")]
+    Url,
+    #[error("{UUID} is not a UUID")]
+    Uuid(#[from] uuid::Error),
+    #[error("the token holds characters that cannot be sent")]
+    Token,
+    #[error(transparent)]
+    Label(#[from] LabelError),
+}
+
+impl Config {
+    /// Reads the configuration through `lookup`, which returns the value of a variable.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a variable is missing or invalid, or the token file cannot be read.
+    pub fn load(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let get = |name: &str| {
+            lookup(name)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        let require = |name: &'static str| get(name).ok_or(ConfigError::Missing(name));
+
+        let url = require(URL)?.parse()?;
+        let uuid = require(UUID)?.parse()?;
+        let token = match (get(TOKEN), get(TOKEN_FILE).map(PathBuf::from)) {
+            (Some(_), Some(_)) => return Err(ConfigError::TwoTokens),
+            (Some(token), None) => token.parse()?,
+            (None, Some(path)) => fs::read_to_string(&path)
+                .map_err(|source| ConfigError::TokenFile { path, source })?
+                .trim()
+                .parse()?,
+            (None, None) => return Err(ConfigError::Missing(TOKEN)),
+        };
+        let labels = require(LABELS)?
+            .split(',')
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::parse)
+            .collect::<Result<Vec<Label>, _>>()?;
+        if labels.is_empty() {
+            return Err(ConfigError::Missing(LABELS));
+        }
+
+        Ok(Self {
+            url,
+            uuid,
+            token,
+            labels,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    const VALID: [(&str, &str); 4] = [
+        (URL, "https://forgejo.example.org"),
+        (UUID, "c9e50be9-a7c3-4aee-ba35-624c4ff8c519"),
+        (TOKEN, "not-a-real-token"),
+        (LABELS, "self-hosted:host, docker"),
+    ];
+
+    fn load(changes: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        let mut variables: HashMap<&str, &str> = VALID.into_iter().collect();
+        variables.extend(changes.iter().copied());
+        Config::load(|name| variables.get(name).map(|value| (*value).to_owned()))
+    }
+
+    #[test]
+    fn loads_a_complete_configuration() {
+        let config = load(&[]).unwrap();
+        assert_eq!(config.labels.len(), 2);
+        assert_eq!(config.token.header(), "not-a-real-token");
+    }
+
+    #[test]
+    fn does_not_show_the_token() {
+        assert!(!format!("{:?}", load(&[]).unwrap()).contains("not-a-real-token"));
+    }
+
+    #[test]
+    fn rejects_bad_values() {
+        assert!(matches!(
+            load(&[(UUID, " ")]),
+            Err(ConfigError::Missing(UUID))
+        ));
+        assert!(matches!(
+            load(&[(URL, "ssh://host")]),
+            Err(ConfigError::Url)
+        ));
+        assert!(matches!(load(&[(UUID, "abc")]), Err(ConfigError::Uuid(_))));
+        assert!(matches!(load(&[(TOKEN, "a\nb")]), Err(ConfigError::Token)));
+        assert!(matches!(
+            load(&[(LABELS, ",")]),
+            Err(ConfigError::Missing(LABELS))
+        ));
+        assert!(matches!(
+            load(&[(TOKEN_FILE, "/token")]),
+            Err(ConfigError::TwoTokens)
+        ));
+    }
+
+    #[test]
+    fn reads_the_token_from_a_file() {
+        let path = std::env::temp_dir().join(format!("runner-token-{}", std::process::id()));
+        fs::write(&path, "from-file\n").unwrap();
+        let file = path.to_str().unwrap();
+        let config = load(&[(TOKEN, ""), (TOKEN_FILE, file)]);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(config.unwrap().token.header(), "from-file");
+    }
+}

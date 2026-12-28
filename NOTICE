@@ -1,0 +1,5 @@
+forgejo-runner-rs is a Rust rewrite of Forgejo Runner
+(https://code.forgejo.org/forgejo/runner), licensed under GPL-3.0-or-later.
+
+The files in proto/ come from https://code.forgejo.org/forgejo/actions-proto
+(v0.8.0) under the MIT license, see proto/LICENSE.
