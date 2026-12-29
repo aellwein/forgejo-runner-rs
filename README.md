@@ -66,8 +66,8 @@ A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Withou
 - **Expressions** in `run`, `env`, `working-directory`, `runs-on`, `if` and job `outputs`, with the
   contexts `github` (or `forgejo`), `env`, `secrets`, `vars`, `needs`, `inputs`, `steps`, `job` and
   `runner`.
-- **Functions:** `contains`, `startsWith`, `endsWith`, `format`, `join`, `toJSON`, `fromJSON`, `success`,
-  `failure`, `always` and `cancelled`. `hashFiles` is not there yet.
+- **Functions:** `contains`, `startsWith`, `endsWith`, `format`, `join`, `toJSON`, `fromJSON`, `hashFiles`,
+  `success`, `failure`, `always` and `cancelled`.
 - **Files:** `GITHUB_OUTPUT`, `GITHUB_ENV`, `GITHUB_PATH` and `GITHUB_STATE`, also under `FORGEJO_` names.
 - **Commands:** `::add-mask::`, `::save-state::`, `::stop-commands::` and those that Forgejo shows itself, such as
   `::error::` and `::group::`. As in Forgejo Runner, `set-output`, `set-env` and `add-path` are ignored.
@@ -196,7 +196,8 @@ A `docker` label runs each job in a container of its own, which is removed after
 - Stopping a step, on cancellation or timeout, restarts the container: background processes of earlier
   steps end too, and files stay.
 - The engine socket is not mounted into the job, so scripts cannot build or run containers.
-- `container:` and `services:` in a workflow are not supported yet.
+- A job can name its own `container`, of which `image` and `env` are supported. One with `options`,
+  `volumes`, `ports` or `credentials` is refused.
 
 ## Host jobs are not isolated
 
