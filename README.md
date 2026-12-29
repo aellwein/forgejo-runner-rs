@@ -219,10 +219,10 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] Step summaries
 - [x] `hashFiles`
 - [x] `container` of a job, with `image` and `env`
+- [x] `enable-openid-connect`
 
 Workflow syntax:
 
-- [ ] `enable-openid-connect`
 - [ ] Reusable workflows
 - [ ] Shells other than `bash` and `sh`
 - [ ] Expressions in `continue-on-error`, `timeout-minutes` and as a whole `env`
