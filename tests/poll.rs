@@ -2,7 +2,7 @@
 // Copyright (c) 2026, Alexander Ellwein
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::time::Duration;
+use std::{collections::BTreeSet, env, fs, time::Duration};
 
 use prost_types::{Struct, Value, value::Kind};
 
@@ -12,12 +12,13 @@ use forgejo_runner::{
     job::Settings,
     poll::Poller,
     proto::runner::{
-        FetchTaskResponse, Result as TaskResult, Task, UpdateLogRequest, UpdateLogResponse,
-        UpdateTaskRequest, UpdateTaskResponse,
+        FetchTaskRequest, FetchTaskResponse, Result as TaskResult, Task, UpdateLogRequest,
+        UpdateLogResponse, UpdateTaskRequest, UpdateTaskResponse,
     },
 };
 use prost::Message;
-use tokio::sync::watch;
+use tokio::{sync::watch, time};
+use uuid::Uuid;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
 
 const FETCH: &str = "/api/actions/runner.v1.RunnerService/FetchTask";
@@ -276,6 +277,148 @@ async fn polls_until_told_to_stop() {
         .unwrap();
     shutdown.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+fn host_poller(server: &MockServer, capacity: &str) -> Poller {
+    let config = Config::load(|name| {
+        Some(match name {
+            config::URL => server.uri(),
+            config::UUID => "c9e50be9-a7c3-4aee-ba35-624c4ff8c519".to_owned(),
+            config::TOKEN => "not-a-real-token".to_owned(),
+            config::LABELS => "test:host".to_owned(),
+            config::CAPACITY => capacity.to_owned(),
+            _ => return None,
+        })
+    })
+    .unwrap();
+    let settings = Settings {
+        cache: None,
+        server: config.url.clone(),
+        labels: config.labels.clone(),
+        work_dir: env::temp_dir().join(format!("runner-poll-{}", Uuid::new_v4())),
+        timeout: Duration::from_secs(30),
+        report_interval: Duration::from_millis(50),
+        engine: config.engine.clone(),
+        runner: Uuid::new_v4(),
+    };
+    Poller::new(
+        Client::new(&config).unwrap(),
+        Duration::from_millis(10),
+        settings,
+    )
+    .with_capacity(config.capacity)
+}
+
+/// A task that runs `script` on the host.
+fn task(id: i64, script: &str) -> Task {
+    let job = format!(
+        "on: push\njobs:\n  test:\n    runs-on: test\n    steps: [{{ run: '{script}' }}]\n"
+    );
+    Task {
+        id,
+        workflow_payload: Some(job.into()),
+        ..Task::default()
+    }
+}
+
+/// Offers each of `tasks` once, in turn, and takes all that is reported.
+async fn offer(server: &MockServer, tasks: Vec<Task>) {
+    for task in tasks {
+        let answer = FetchTaskResponse {
+            task: Some(task),
+            ..FetchTaskResponse::default()
+        };
+        Mock::given(path(FETCH))
+            .respond_with(protobuf(&answer))
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
+    }
+    Mock::given(path(FETCH))
+        .respond_with(protobuf(&FetchTaskResponse::default()))
+        .mount(server)
+        .await;
+    Mock::given(path(LOG))
+        .respond_with(|request: &Request| {
+            let sent = UpdateLogRequest::decode(request.body.as_slice()).unwrap();
+            protobuf(&UpdateLogResponse {
+                ack_index: sent.index + i64::try_from(sent.rows.len()).unwrap(),
+            })
+        })
+        .mount(server)
+        .await;
+    Mock::given(path(UPDATE))
+        .respond_with(protobuf(&UpdateTaskResponse::default()))
+        .mount(server)
+        .await;
+}
+
+async fn succeeded(server: &MockServer) -> BTreeSet<i64> {
+    let updates: Vec<UpdateTaskRequest> = received(server, UPDATE).await;
+    updates
+        .into_iter()
+        .filter_map(|update| update.state)
+        .filter(|state| state.result() == TaskResult::Success)
+        .map(|state| state.id)
+        .collect()
+}
+
+async fn wait_until(mut reached: impl AsyncFnMut() -> bool) {
+    time::timeout(Duration::from_secs(20), async {
+        while !reached().await {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runs_as_many_tasks_at_once_as_it_has_slots() {
+    let server = MockServer::start().await;
+    let dir = env::temp_dir().join(format!("runner-meet-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    // Each waits for the other, so neither ends unless both run.
+    let meet = |own: &str, other: &str| {
+        let dir = dir.display();
+        format!("touch {dir}/{own}; until [ -e {dir}/{other} ]; do sleep 0.1; done")
+    };
+    offer(
+        &server,
+        vec![task(1, &meet("a", "b")), task(2, &meet("b", "a"))],
+    )
+    .await;
+    let (shutdown, requested) = watch::channel(false);
+    let running = tokio::spawn(host_poller(&server, "2").run(requested));
+    wait_until(async || received::<FetchTaskRequest>(&server, FETCH).await.len() >= 2).await;
+
+    // The tasks that run are finished all the same.
+    shutdown.send(true).unwrap();
+    time::timeout(Duration::from_secs(20), running)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(succeeded(&server).await, BTreeSet::from([1, 2]));
+    let fetches: Vec<FetchTaskRequest> = received(&server, FETCH).await;
+    let asked: Vec<_> = fetches.iter().map(|fetch| fetch.task_capacity).collect();
+    assert_eq!(asked[..2], [Some(2), Some(1)]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn takes_the_next_task_when_a_slot_is_free_again() {
+    let server = MockServer::start().await;
+    offer(&server, vec![task(1, "true"), task(2, "true")]).await;
+    let (shutdown, requested) = watch::channel(false);
+    let running = tokio::spawn(host_poller(&server, "1").run(requested));
+
+    wait_until(async || succeeded(&server).await.len() == 2).await;
+    drop(shutdown);
+    time::timeout(Duration::from_secs(20), running)
         .await
         .unwrap()
         .unwrap();

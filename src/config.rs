@@ -4,7 +4,7 @@
 
 //! Configuration from environment variables, such as those filled from a Kubernetes secret.
 
-use std::{env, fmt, fs, io, path::PathBuf, str::FromStr, time::Duration};
+use std::{env, fmt, fs, io, num::NonZeroUsize, path::PathBuf, str::FromStr, time::Duration};
 
 use reqwest::header::HeaderValue;
 use thiserror::Error;
@@ -23,6 +23,7 @@ pub const TOKEN: &str = "FORGEJO_RUNNER_TOKEN";
 pub const TOKEN_FILE: &str = "FORGEJO_RUNNER_TOKEN_FILE";
 pub const LABELS: &str = "FORGEJO_RUNNER_LABELS";
 pub const FETCH_INTERVAL: &str = "FORGEJO_RUNNER_FETCH_INTERVAL";
+pub const CAPACITY: &str = "FORGEJO_RUNNER_CAPACITY";
 pub const WORK_DIR: &str = "FORGEJO_RUNNER_WORK_DIR";
 pub const TIMEOUT: &str = "FORGEJO_RUNNER_TIMEOUT";
 pub const ENGINE: &str = "FORGEJO_RUNNER_DOCKER_HOST";
@@ -103,6 +104,8 @@ pub struct Config {
     pub labels: Vec<Label>,
     /// The pause between asking for tasks.
     pub fetch_interval: Duration,
+    /// How many jobs run at once.
+    pub capacity: NonZeroUsize,
     /// Holds the workspaces of running jobs.
     pub work_dir: PathBuf,
     /// The longest a job may run.
@@ -129,6 +132,8 @@ pub enum ConfigError {
     Token,
     #[error("{0} must be a number of seconds, at least 1")]
     Seconds(&'static str),
+    #[error("{CAPACITY} must be a number of jobs, at least 1")]
+    Capacity,
     #[error("{WORK_DIR} must be an absolute path")]
     WorkDir,
     #[error("{ENGINE} or {DOCKER_HOST} is {0}")]
@@ -194,6 +199,10 @@ impl Config {
         };
         let fetch_interval = seconds(FETCH_INTERVAL, DEFAULT_FETCH_INTERVAL)?;
         let timeout = seconds(TIMEOUT, DEFAULT_TIMEOUT)?;
+        let capacity = match get(CAPACITY) {
+            Some(jobs) => jobs.parse().map_err(|_| ConfigError::Capacity)?,
+            None => NonZeroUsize::MIN,
+        };
         let work_dir =
             get(WORK_DIR).map_or_else(|| env::temp_dir().join("forgejo-runner"), PathBuf::from);
         if !work_dir.is_absolute() {
@@ -231,6 +240,7 @@ impl Config {
             token,
             labels,
             fetch_interval,
+            capacity,
             work_dir,
             timeout,
             engine,
@@ -274,6 +284,18 @@ mod tests {
             assert!(matches!(
                 load(&[(FETCH_INTERVAL, bad)]),
                 Err(ConfigError::Seconds(FETCH_INTERVAL))
+            ));
+        }
+    }
+
+    #[test]
+    fn reads_the_number_of_jobs_that_run_at_once() {
+        assert_eq!(load(&[]).unwrap().capacity.get(), 1);
+        assert_eq!(load(&[(CAPACITY, "4")]).unwrap().capacity.get(), 4);
+        for bad in ["0", "-1", "two"] {
+            assert!(matches!(
+                load(&[(CAPACITY, bad)]),
+                Err(ConfigError::Capacity)
             ));
         }
     }

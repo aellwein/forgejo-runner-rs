@@ -49,6 +49,7 @@ To release, set the version in `Cargo.toml` and push a tag of the same name, suc
 | `FORGEJO_RUNNER_FETCH_INTERVAL` | Seconds between asking for tasks, 2 by default                               |
 | `FORGEJO_RUNNER_WORK_DIR`       | Directory for job workspaces, in the temporary directory by default          |
 | `FORGEJO_RUNNER_TIMEOUT`        | Longest time a job may run, in seconds, 3 hours by default                   |
+| `FORGEJO_RUNNER_CAPACITY`       | How many jobs run at once, 1 by default                                      |
 | `FORGEJO_RUNNER_DOCKER_HOST`    | Address of the container engine, else `DOCKER_HOST` or `/var/run/docker.sock` |
 | `FORGEJO_RUNNER_CACHE_DIR`      | Directory of the cache, `cache` in the work directory by default             |
 | `FORGEJO_RUNNER_CACHE_SIZE`     | Most MiB that the cache takes, 10240 by default, 0 switches it off           |
@@ -86,6 +87,8 @@ The runner fetches over HTTP itself and needs no `git` for that.
   sent in clear text.
 - `pre`, `main` and `post` run with `pre-if` and `post-if`.
 - Actions are fetched anew for every job.
+- With a `FORGEJO_RUNNER_CAPACITY` above 1, jobs run side by side. Those on the host share its user, home
+  directory and ports.
 - A job can name its own `container` with `image` and `env`. It then runs in it, also on a `host` label. It
   only reaches the cache if the runner has a `docker` label.
 - `hashFiles` works in steps, with the hashes that GitHub computes. In a job in a container it needs
@@ -231,7 +234,7 @@ Workflow syntax:
 
 Runner:
 
-- [ ] Several jobs at once
+- [x] Several jobs at once
 - [ ] Variables for all jobs
 - [ ] A time limit for running jobs at shutdown
 - [ ] Settings for containers: network, privileged, options, allowed volumes, forced pulls
