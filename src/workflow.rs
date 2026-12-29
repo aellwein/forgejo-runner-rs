@@ -138,6 +138,9 @@ struct RawJob {
     _permissions: Option<IgnoredAny>,
     #[serde(rename = "concurrency")]
     _concurrency: Option<IgnoredAny>,
+    // The server reads it, and gives such a job what it needs to ask for a token.
+    #[serde(rename = "enable-openid-connect")]
+    _enable_openid_connect: Option<IgnoredAny>,
     #[serde(flatten)]
     other: BTreeMap<String, IgnoredAny>,
 }
@@ -358,6 +361,13 @@ jobs:
             with: Env::from([("fetch-depth".to_owned(), "0".to_owned())]),
         };
         assert_eq!(job.steps[0].run, action);
+    }
+
+    #[test]
+    fn accepts_a_job_that_asks_for_openid_connect() {
+        let job = "    runs-on: a\n    enable-openid-connect: true\n    steps: [{ run: x }]";
+
+        assert!(parse(job).is_ok());
     }
 
     #[test]
