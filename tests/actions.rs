@@ -1021,7 +1021,8 @@ async fn skips_an_action_in_the_workspace_if_what_it_uses_fails_to_set_up() {
 const ACTION_IMAGE: &str =
     "alpine@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2";
 
-/// Pulls the image before a job whose time is short, which a new machine would else spend on it.
+/// Pulls the image before a job, which a new machine would else spend some of its time on, and log
+/// in its steps.
 async fn pull_action_image(socket: &str) {
     let engine = Engine::new(socket.parse().unwrap());
     if engine.image(ACTION_IMAGE).await.unwrap().is_none() {
@@ -1090,6 +1091,7 @@ async fn runs_docker_actions_for_a_job_on_the_host() {
     };
     let forge = Forge::start("docker", true, Duration::ZERO).await;
     docker_action(&forge);
+    pull_action_image(&socket).await;
 
     let report = forge
         .run("docker", &docker_job("test"), (ACTION_IMAGE, &socket))
@@ -1105,6 +1107,7 @@ async fn runs_docker_actions_for_a_job_in_a_container() {
     };
     let forge = Forge::start("docker-boxed", true, Duration::ZERO).await;
     docker_action(&forge);
+    pull_action_image(&socket).await;
 
     let report = forge
         .run("docker-boxed", &docker_job("boxed"), (NODE_IMAGE, &socket))
@@ -1212,6 +1215,7 @@ async fn cancels_docker_actions_and_still_cleans_up_with_them() {
         with: {{ args: echo cleaning }}
 "
     );
+    pull_action_image(&socket).await;
 
     let report = run_task(
         "docker-cancel",
