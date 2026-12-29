@@ -189,8 +189,14 @@ impl<'a> Reporter<'a> {
     ///
     /// Fails if the server cannot be reached or refuses the report.
     pub async fn sync(&mut self) -> Result<bool, ReportError> {
-        if !self.pending.is_empty() {
+        // All of them: what waits for the next report shows late.
+        while !self.pending.is_empty() {
+            let sent = self.pending.len();
             self.send_log(false).await?;
+            // The server takes no lines just now.
+            if self.pending.len() == sent {
+                break;
+            }
         }
         let response = self.update_task(None).await?;
         self.send_summaries().await;
@@ -226,6 +232,19 @@ impl<'a> Reporter<'a> {
         }
     }
 
+    /// The steps as the server is told them. It shows as many lines of a running step as it is
+    /// told of.
+    fn reported_steps(&self) -> Vec<StepState> {
+        let next_line = self.next_line();
+        let mut steps = self.steps.clone();
+        for step in &mut steps {
+            if step.started_at.is_some() && step.stopped_at.is_none() {
+                step.log_length = next_line - step.log_index;
+            }
+        }
+        steps
+    }
+
     async fn update_task(
         &self,
         outcome: Option<Outcome>,
@@ -237,7 +256,7 @@ impl<'a> Reporter<'a> {
                 result: result.into(),
                 started_at: Some(self.started_at.into()),
                 stopped_at: outcome.map(|_| SystemTime::now().into()),
-                steps: self.steps.clone(),
+                steps: self.reported_steps(),
             }),
             outputs: outcome
                 .map(|_| self.outputs.clone().into_iter().collect())
