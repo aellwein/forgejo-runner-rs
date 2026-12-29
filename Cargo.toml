@@ -1,11 +1,16 @@
 [package]
 name = "forgejo-runner"
-version = "0.4.0"
+version = "1.0.0-rc.1"
 edition = "2024"
 rust-version = "1.101"
 license = "GPL-3.0-or-later"
-description = "Forgejo Actions runner written in Rust"
-publish = false
+description = "Forgejo Actions runner, an independent rewrite of Forgejo Runner in Rust"
+repository = "https://github.com/aellwein/forgejo-runner-rs"
+readme = "README.md"
+keywords = ["forgejo", "actions", "ci", "runner"]
+categories = ["command-line-utilities", "development-tools"]
+# What only matters to the repository.
+exclude = [".github/", ".gitignore", ".rustfmt.toml", "Dockerfile", "renovate.json", "rust-toolchain.toml"]
 
 [dependencies]
 anyhow = "=1.0.105"

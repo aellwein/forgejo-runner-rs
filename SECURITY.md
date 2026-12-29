@@ -2,8 +2,7 @@
 
 ## Supported Versions
 
-There is no release yet. Security fixes go into `main`. Once there are releases, only the latest one
-receives them.
+Security fixes go into `main` and into a new release. Only the latest release receives them.
 
 ## Reporting a Vulnerability
 
