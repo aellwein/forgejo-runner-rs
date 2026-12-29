@@ -3,6 +3,31 @@
 This file lists what changes between releases. The versions follow [SemVer](https://semver.org/) for the
 runner: its configuration, and what it does with a workflow. The library in the crate is not covered.
 
+## 1.0.0 - 2026-12-30
+
+The first stable release, and the first on crates.io besides its release candidates.
+
+### Added
+
+- `FORGEJO_RUNNER_SHUTDOWN_TIMEOUT` says how long running jobs may go on when the runner stops.
+- The progress of image pulls is in the log of the job.
+- A guide to deployment, in `docs/deployment.md`.
+- The crate `forgejo-runner` on crates.io, with signatures and provenance on the GitHub release.
+
+### Changed
+
+- On `SIGTERM` or `SIGINT` running jobs are cancelled, unless a time is set for them. Before, the runner
+  waited for them without limit.
+
+### Fixed
+
+- A job or step with `timeout-minutes` failed at once, as Forgejo sends the number as a string.
+- The output of a step shows in Forgejo while it runs, not only once it has ended.
+- No output is held back or dropped: chatty steps and `Dockerfile` builds keep up, a carriage return ends
+  a line, and a stream from the container engine that breaks off is said to have.
+
+The changes are those since 0.4.0.
+
 ## 1.0.0-rc.2 - 2026-12-30
 
 ### Fixed
