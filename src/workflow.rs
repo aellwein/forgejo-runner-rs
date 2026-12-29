@@ -5,6 +5,7 @@
 //! The job of a task, parsed from its workflow. Only what can be run faithfully is accepted:
 //! anything else is an error, so that no condition or setting is silently ignored.
 
+mod container;
 mod service;
 mod strategy;
 
@@ -15,8 +16,8 @@ use thiserror::Error;
 
 use crate::action::Uses;
 
-use self::{service::RawService, strategy::RawStrategy};
-pub use self::{service::Service, strategy::Strategy};
+pub use self::{container::JobContainer, service::Service, strategy::Strategy};
+use self::{container::RawContainer, service::RawService, strategy::RawStrategy};
 
 pub type Env = BTreeMap<String, String>;
 
@@ -66,6 +67,7 @@ pub struct Job {
     pub timeout: Option<Duration>,
     pub strategy: Strategy,
     pub services: Vec<Service>,
+    pub container: Option<JobContainer>,
 }
 
 #[derive(Debug, Error)]
@@ -126,6 +128,7 @@ struct RawJob {
     strategy: RawStrategy,
     #[serde(default)]
     services: BTreeMap<String, RawService>,
+    container: Option<RawContainer>,
     // These do not change how the steps run.
     #[serde(rename = "name")]
     _name: Option<IgnoredAny>,
@@ -273,6 +276,7 @@ impl Job {
             timeout: job.timeout_minutes.map(minutes),
             strategy: job.strategy.read()?,
             services: services?,
+            container: job.container.map(RawContainer::read).transpose()?,
         })
     }
 }
@@ -359,7 +363,7 @@ jobs:
     #[test]
     fn refuses_what_it_would_get_wrong() {
         for job in [
-            "    runs-on: a\n    container: alpine\n    steps: [{ run: x }]",
+            "    runs-on: a\n    container: { image: b, volumes: [c] }\n    steps: [{ run: x }]",
             "    runs-on: a\n    strategy: { matrix: { os: [a, b] } }\n    steps: [{ run: x }]",
             "    runs-on: a\n    steps: [{ uses: ../local }]",
             "    runs-on: a\n    steps: [{ uses: a/b@v1, run: x }]",

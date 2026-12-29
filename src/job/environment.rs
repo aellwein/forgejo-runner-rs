@@ -171,14 +171,12 @@ impl Container {
         image: &str,
         platform: Option<&str>,
         network: Option<&str>,
+        env: &BTreeMap<String, String>,
     ) -> Result<Self, EngineError> {
         let known = Self::image(&engine, image, platform).await?;
-        let path = known
-            .env
-            .iter()
-            .find_map(|line| line.strip_prefix("PATH="))
-            .unwrap_or(DEFAULT_PATH)
-            .to_owned();
+        let own = env.get("PATH").map(String::as_str);
+        let image_path = known.env.iter().find_map(|line| line.strip_prefix("PATH="));
+        let path = own.or(image_path).unwrap_or(DEFAULT_PATH).to_owned();
         // A runner that was killed may have left it.
         engine.remove(name).await?;
         // Ends at once when the container is stopped.
@@ -189,7 +187,7 @@ impl Container {
             image,
             entrypoint: Some(&entrypoint),
             arguments: &[],
-            env: &BTreeMap::new(),
+            env,
             directory: None,
             share: Share::Volume(&root),
             network: network.map(|name| NetworkOf { name, alias: None }),

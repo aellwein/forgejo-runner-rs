@@ -6,6 +6,7 @@
 
 mod actions;
 mod composite;
+mod container;
 mod directories;
 mod docker;
 mod environment;
@@ -118,6 +119,14 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
         status: Status::Success,
         hashes: None,
     };
+    let (backend, container_env) = match container::choose(job.container.as_ref(), backend, &scope)
+    {
+        Ok(chosen) => chosen,
+        Err(problem) => {
+            reporter.log(format!("Cannot run this job: {problem}."));
+            return Outcome::Failure;
+        }
+    };
     let engine = settings.engine.clone();
     let services = match Services::new(engine, &name, &job.services, &scope) {
         Ok(services) => services,
@@ -134,6 +143,7 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
                 github: &github,
                 name: &name,
                 network: services.network(),
+                env: &container_env,
             };
             run_with_services(settings, limits, &job, backend, facts, contexts, reporter).await
         }
@@ -179,9 +189,11 @@ struct Facts<'a> {
     name: &'a str,
     /// Where the services are.
     network: Option<&'a str>,
+    /// The environment of the container of the job.
+    env: &'a Env,
 }
 
-/// Runs the steps of a job where its label says.
+/// Runs the steps of a job in its container or on the host.
 async fn run_with_services(
     settings: &Settings,
     limits: Limits,
@@ -196,6 +208,7 @@ async fn run_with_services(
         github,
         name,
         network,
+        env,
     } = facts;
     let containerised = matches!(backend, Backend::Container { .. });
     let (environment, root) = match backend {
@@ -212,6 +225,7 @@ async fn run_with_services(
                 image: &image,
                 platform,
                 network,
+                env,
             };
             match start_container(settings, limits, wanted, reporter).await {
                 Ok(container) => {
@@ -323,6 +337,7 @@ struct Boxed<'a> {
     image: &'a str,
     platform: Option<&'a str>,
     network: Option<&'a str>,
+    env: &'a Env,
 }
 
 /// Starts the container of a job.
@@ -335,12 +350,13 @@ async fn start_container(
         image,
         platform,
         network,
+        env,
     }: Boxed<'_>,
     reporter: &mut Reporter<'_>,
 ) -> Result<Container, Outcome> {
     reporter.log(format!("Starting a container from {image}"));
     let engine = settings.engine.clone();
-    let start = Container::start(engine.clone(), name, root, image, platform, network);
+    let start = Container::start(engine.clone(), name, root, image, platform, network, env);
     let outcome = match meanwhile(start, limits, "starting the container", reporter).await {
         Ok(Ok(container)) => return Ok(container),
         Ok(Err(error)) => {
