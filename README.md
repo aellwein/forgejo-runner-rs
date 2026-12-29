@@ -12,8 +12,7 @@ the Forgejo project.
 **Status:** it runs `run` steps and JavaScript, composite and Docker actions on the host or in a container,
 with `if`, expressions, `hashFiles`, matrices, service containers, step summaries, artifacts, cache and
 secrets. Some workflow syntax is not supported yet, see
-the [roadmap](#roadmap). A job that needs them fails and says why. 1.0.0 is in the making: it has release
-candidates.
+the [roadmap](#roadmap). A job that needs them fails and says why.
 
 ## Scope
 
