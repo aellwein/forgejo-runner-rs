@@ -4,13 +4,14 @@
 [![codecov](https://codecov.io/gh/aellwein/forgejo-runner-rs/graph/badge.svg?token=2BTkJYWTFO)](https://codecov.io/gh/aellwein/forgejo-runner-rs)
 
 A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner written in Rust, rewritten
-from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
+from [Forgejo Runner](https://code.forgejo.org/forgejo/runner). It is an independent rewrite, not part of
+the Forgejo project.
 
 **Status:** it runs `run` steps and JavaScript, composite and Docker actions on the host or in a container,
 with `if`, expressions, `hashFiles`, matrices, service containers, step summaries, artifacts, cache and
 secrets. Some workflow syntax is not supported yet, see
-the [roadmap](#roadmap). A job that needs them fails and says why. It has not been tested thoroughly against
-a live Forgejo instance yet.
+the [roadmap](#roadmap). A job that needs them fails and says why. 1.0.0 is in the making: it has release
+candidates.
 
 ## Scope
 
@@ -21,6 +22,20 @@ a live Forgejo instance yet.
 - Jobs run in containers through the Docker-compatible API (Podman, Docker) or on the host.
 - Configuration comes from the environment. Create the runner in Forgejo and pass its UUID and token.
 - No Gitea compatibility, no LXC, no `register` command and no `.runner` file.
+
+## Installation
+
+[The deployment guide](docs/deployment.md) shows how to run the runner with Docker or Podman, on a
+machine or in Kubernetes.
+
+The binary comes with the container image below, or is built from crates.io, on Linux with Rust 1.101 or
+later:
+
+```bash
+cargo install forgejo-runner --locked --version <version>
+```
+
+The crate also holds a library, which is the inside of the program and changes without notice.
 
 ## Container image
 
@@ -35,7 +50,16 @@ COPY --from=ghcr.io/aellwein/forgejo-runner-rs:<version>@sha256:<digest> /bin/fo
 The runner needs no init in front of it. As the first process of a container it runs itself once more
 as a child, waits for the processes that host jobs leave behind, and passes signals on.
 
-To release, set the version in `Cargo.toml` and push a tag of the same name, such as `0.1.0`.
+## Releases
+
+A release is made from `main`:
+
+1. Set the version in `Cargo.toml` and `Cargo.lock`, and add `## <version> - <date>` to
+   [CHANGELOG.md](CHANGELOG.md).
+2. Once that is merged, push a signed tag of the same name, such as `git tag -s 1.0.0`.
+3. The release workflow checks the tag, builds and signs the crate and the image, and waits for approval
+   in the `crates-io` environment before it publishes to crates.io.
+4. Look at the draft of the GitHub release and publish it.
 
 ## Configuration
 
@@ -258,8 +282,7 @@ Runner:
 
 Releases:
 
-- [ ] A Helm chart, published to an OCI registry
-- [ ] Publishing to crates.io, with approval
+- [x] Publishing to crates.io, with approval
 
 ## Development
 

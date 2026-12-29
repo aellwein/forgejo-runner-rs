@@ -2,7 +2,11 @@
 // Copyright (c) 2026, Alexander Ellwein
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A Forgejo Actions runner.
+//! A Forgejo Actions runner, an independent rewrite of Forgejo Runner in Rust.
+//!
+//! This library is the inside of the `forgejo-runner` program, which is what is released. It is
+//! public for the program and its tests, and makes no promise to stay as it is: any version may
+//! change or remove any of it. Do not build on it.
 
 pub mod action;
 pub mod cache;
