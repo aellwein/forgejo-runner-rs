@@ -8,7 +8,10 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use serde_json::{Map, Value, json};
-use tokio::time::{self, Instant};
+use tokio::{
+    sync::mpsc,
+    time::{self, Instant},
+};
 use tracing::warn;
 
 use crate::{
@@ -110,7 +113,7 @@ impl Services {
 
     /// Starts them, waits until they are ready, and returns the `job.services` context. What it
     /// has started stays until [`stop`](Self::stop), also if it fails.
-    pub(super) async fn start(&self, log: &mut Vec<String>) -> Result<Value, String> {
+    pub(super) async fn start(&self, said: &mpsc::Sender<String>) -> Result<Value, String> {
         // A runner that was killed may have left them.
         self.stop().await;
         let failed = |error: EngineError| describe(&error);
@@ -119,7 +122,7 @@ impl Services {
             .await
             .map_err(failed)?;
         for service in &self.wanted {
-            self.run(service).await.map_err(|error| {
+            self.run(service, said).await.map_err(|error| {
                 let (id, image) = (&service.id, &service.image);
                 format!(
                     "Cannot start the service {id} from {image}: {}",
@@ -133,7 +136,10 @@ impl Services {
             let ports = match self.ready(&name).await {
                 Ok(ports) => ports,
                 Err(why) => {
-                    log.extend(self.last_lines(&name).await.unwrap_or_default());
+                    for line in self.last_lines(&name).await.unwrap_or_default() {
+                        // Nobody listens any more.
+                        let _ = said.send(line).await;
+                    }
                     return Err(format!("The service {} {why}", service.id));
                 }
             };
@@ -145,8 +151,8 @@ impl Services {
         Ok(context.into())
     }
 
-    async fn run(&self, service: &Wanted) -> Result<(), EngineError> {
-        Container::image(&self.engine, &service.image, None).await?;
+    async fn run(&self, service: &Wanted, said: &mpsc::Sender<String>) -> Result<(), EngineError> {
+        Container::image(&self.engine, &service.image, None, Some(said)).await?;
         let name = self.container(service);
         let spec = Spec {
             image: &service.image,

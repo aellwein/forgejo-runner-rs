@@ -6,15 +6,15 @@
 
 use std::io;
 
-use tokio::{sync::oneshot, time};
+use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 
 use crate::{
     engine::{Build, Building, Engine, EngineError, Share, Spec},
     job::{
-        Limits, Place,
+        Limits, PROGRESS, Place, Waiting,
         environment::{Container, Control, Environment, Running, describe},
-        meanwhile,
+        follow,
         program::Picture,
         script::{self, End, Script},
     },
@@ -39,8 +39,9 @@ async fn start(
     image: &str,
     action: &Action<'_>,
     place: &Place,
+    said: &mpsc::Sender<String>,
 ) -> Result<Running, EngineError> {
-    Container::image(engine, image, None).await?;
+    Container::image(engine, image, None, Some(said)).await?;
     let root = place.directories.root().display().to_string();
     let workspace = place.directories.workspace().display().to_string();
     let entrypoint = action.entrypoint.map(|entrypoint| [entrypoint.to_owned()]);
@@ -152,14 +153,14 @@ pub(super) async fn run(
         deadline: script.deadline,
         report_interval: script.report_interval,
     };
-    let starting = start(&place.engine, &name, &image, &action, place);
+    let (said, mut progress) = mpsc::channel(PROGRESS);
+    let starting = start(&place.engine, &name, &image, &action, place, &said);
     // Pulling the image can take long.
-    let started = if script.cancellable {
-        meanwhile(starting, limits, "starting the container", reporter).await
-    } else {
-        let bounded = time::timeout_at(script.deadline, starting).await;
-        bounded.map_err(|_| Outcome::Failure)
+    let waiting = Waiting {
+        what: "starting the container",
+        cancellable: script.cancellable,
     };
+    let started = follow(starting, &mut progress, limits, waiting, reporter).await;
     let end = match started {
         Ok(Ok(running)) => script::run(script, running, finished, saved, reporter).await,
         Ok(Err(error)) => Err(io::Error::other(describe(&error))),

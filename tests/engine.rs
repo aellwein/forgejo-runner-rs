@@ -14,10 +14,12 @@ use std::{
     time::Duration,
 };
 
-use forgejo_runner::engine::{Address, Command, Engine, EngineError, Exec, Share, Spec};
+use bytes::Bytes;
+use forgejo_runner::engine::{Address, Build, Command, Engine, EngineError, Exec, Share, Spec};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixListener,
+    sync::mpsc,
     time,
 };
 use wiremock::{
@@ -77,7 +79,7 @@ async fn runs_commands_and_moves_files() {
         return;
     };
     engine.ping().await.unwrap();
-    engine.pull(IMAGE, None).await.unwrap();
+    engine.pull(IMAGE, None, None).await.unwrap();
     let image = engine.image(IMAGE).await.unwrap().unwrap();
     assert!(image.env.iter().any(|line| line.starts_with("PATH=")));
 
@@ -132,7 +134,7 @@ async fn tells_what_is_wrong() {
         return;
     };
     assert_eq!(engine.image("forgejo-runner-none:1").await.unwrap(), None);
-    assert!(engine.pull("localhost:1/none:1", None).await.is_err());
+    assert!(engine.pull("localhost:1/none:1", None, None).await.is_err());
     assert!(matches!(
         engine.start("forgejo-runner-none").await,
         Err(EngineError::Refused { .. })
@@ -182,7 +184,7 @@ async fn reports_the_error_of_a_pull() {
     let mut fake = fake_engine("pull", "200 OK", answer);
 
     let error = Engine::new(Address::Unix(fake.socket.clone()))
-        .pull("registry/image:1", Some("linux/arm64"))
+        .pull("registry/image:1", Some("linux/arm64"), None)
         .await
         .unwrap_err();
 
@@ -194,6 +196,82 @@ async fn reports_the_error_of_a_pull() {
         ),
         "{request}"
     );
+}
+
+#[tokio::test]
+async fn passes_on_the_progress_of_a_pull() {
+    let answer = concat!(
+        "{\"status\":\"Pulling from library/a\",\"id\":\"1\"}\n",
+        "{\"status\":\"Downloading\",\"progressDetail\":{\"current\":5},\"id\":\"f\"}\n",
+        "{\"status\":\"Download complete\",\"progressDetail\":{},\"id\":\"f\"}\n",
+        "{\"stream\":\"Copying blob\\n\"}\n",
+        "{\"status\":\"Digest: 1\"}\n",
+        "{\"id\":\"sha256:1\"}",
+    );
+    let fake = fake_engine("progress", "200 OK", answer);
+    let engine = Engine::new(Address::Unix(fake.socket.clone()));
+    let (said, mut progress) = mpsc::channel(16);
+
+    engine.pull("image:1", None, Some(&said)).await.unwrap();
+
+    drop(said);
+    let mut lines = Vec::new();
+    while let Some(line) = progress.recv().await {
+        lines.push(line);
+    }
+    let expected = [
+        "1: Pulling from library/a",
+        "f: Download complete",
+        "Copying blob",
+        "Digest: 1",
+    ];
+    assert_eq!(lines, expected);
+}
+
+#[tokio::test]
+async fn loses_no_line_of_a_build_that_is_read_slowly() {
+    let answer = "{\"stream\":\"line\\n\"}\n".repeat(10_000);
+    let fake = fake_engine("build", "200 OK", answer.leak());
+    let engine = Engine::new(Address::Unix(fake.socket.clone()));
+
+    let mut building = engine.build(Build {
+        tag: "a:1".to_owned(),
+        dockerfile: "Dockerfile".to_owned(),
+        context: Bytes::new(),
+    });
+    // Long enough for more lines than wait at a time.
+    time::sleep(Duration::from_millis(500)).await;
+    let mut lines = 0;
+    while building.output.recv().await.is_some() {
+        lines += 1;
+    }
+
+    assert_eq!(lines, 10_000);
+    assert!(building.succeeded.await.unwrap());
+}
+
+#[tokio::test]
+async fn says_that_the_output_was_cut_off() {
+    let socket = env::temp_dir().join(format!("engine-cut-{}", process::id()));
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        let _ = stream.read(&mut request).await.unwrap();
+        // Promises more than it sends.
+        let answer = "HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n";
+        stream.write_all(answer.as_bytes()).await.unwrap();
+    });
+
+    let mut output = Engine::new(Address::Unix(socket)).logs("a").await.unwrap();
+
+    let line = output.recv().await.unwrap_or_default();
+    assert!(
+        line.starts_with("The output of the container engine was cut off: "),
+        "{line}"
+    );
+    assert_eq!(output.recv().await, None);
 }
 
 #[tokio::test]
@@ -292,7 +370,7 @@ async fn follows_a_container_and_ends_it() {
     let Some(engine) = engine() else {
         return;
     };
-    engine.pull(IMAGE, None).await.unwrap();
+    engine.pull(IMAGE, None, None).await.unwrap();
     let name = format!("forgejo-runner-test-followed-{}", process::id());
     engine.remove(&name).await.unwrap();
     let script = ["/bin/sh", "-c", "echo started; sleep 600"].map(str::to_owned);

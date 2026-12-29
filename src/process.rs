@@ -6,7 +6,7 @@
 
 use std::{
     env,
-    io::{self, BufRead, BufReader, PipeReader, Read},
+    io::{self, PipeReader, Read},
     path::Path,
     process::{ExitStatus, Stdio},
     thread::Builder,
@@ -20,10 +20,11 @@ use tokio::{
     time,
 };
 
-use crate::workflow::{Env, Shell};
+use crate::{
+    lines::Lines,
+    workflow::{Env, Shell},
+};
 
-/// Longer lines are split.
-const LONGEST_LINE: u64 = 64 * 1024;
 /// How long a stopped process group has to end before it is killed.
 const GRACE: Duration = Duration::from_secs(5);
 /// Variables of the runner that scripts get. Nothing else is passed on, so that they do not see
@@ -156,22 +157,17 @@ fn on_path(program: &str) -> bool {
     })
 }
 
-fn read_lines(reader: PipeReader, lines: &mpsc::Sender<String>) {
-    let mut reader = BufReader::new(reader);
-    let mut line = Vec::new();
+fn read_lines(mut reader: PipeReader, lines: &mpsc::Sender<String>) {
+    let mut unfinished = Lines::default();
+    let mut buffer = [0; 8 * 1024];
     let mut wanted = true;
-    loop {
-        line.clear();
-        match (&mut reader)
-            .take(LONGEST_LINE)
-            .read_until(b'\n', &mut line)
-        {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let text = String::from_utf8_lossy(&line);
-        let text = text.trim_end_matches(['\n', '\r']).to_owned();
-        // Once nobody listens, what is left running can still write without failing.
-        wanted = wanted && lines.blocking_send(text).is_ok();
+    // Once nobody listens, what is left running can still write without failing.
+    let mut send = |line| wanted = wanted && lines.blocking_send(line).is_ok();
+    while let Ok(read @ 1..) = reader.read(&mut buffer) {
+        unfinished
+            .push(&buffer[..read])
+            .into_iter()
+            .for_each(&mut send);
     }
+    unfinished.rest().into_iter().for_each(send);
 }

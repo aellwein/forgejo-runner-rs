@@ -52,14 +52,7 @@ impl Engine {
         let path = format!("/build?{}", query(&pairs));
         let body = ("application/x-tar", build.context);
         let answer = self.send(Method::POST, &path, Some(body)).await?;
-        output::each_line(answer, |line| {
-            if let Some(said) = read(line)? {
-                // Lines that the log cannot take in time are not worth holding up the build.
-                let _ = lines.try_send(said);
-            }
-            Ok(())
-        })
-        .await
+        output::each_line(answer, Some(lines), read).await
     }
 
     /// Builds an image in a task of its own.

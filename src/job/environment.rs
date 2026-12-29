@@ -154,11 +154,12 @@ impl Container {
         engine: &Engine,
         image: &str,
         platform: Option<&str>,
+        said: Option<&mpsc::Sender<String>>,
     ) -> Result<Image, EngineError> {
         if let Some(known) = engine.image(image).await? {
             return Ok(known);
         }
-        engine.pull(image, platform).await?;
+        engine.pull(image, platform, said).await?;
         Ok(engine.image(image).await?.unwrap_or_default())
     }
 
@@ -173,7 +174,7 @@ impl Container {
         network: Option<&str>,
         env: &BTreeMap<String, String>,
     ) -> Result<Self, EngineError> {
-        let known = Self::image(&engine, image, platform).await?;
+        let known = Self::image(&engine, image, platform, None).await?;
         let own = env.get("PATH").map(String::as_str);
         let image_path = known.env.iter().find_map(|line| line.strip_prefix("PATH="));
         let path = own.or(image_path).unwrap_or(DEFAULT_PATH).to_owned();
