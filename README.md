@@ -280,6 +280,14 @@ Runner:
 - [ ] An external cache server
 - [ ] Instances with certificates that cannot be verified
 
+Platforms, besides amd64 and arm64. TLS needs another crypto library for them, as `rustls-graviola` supports
+amd64 and arm64 only:
+
+- [ ] `linux/arm/v7`
+- [ ] `linux/ppc64le`
+- [ ] `linux/riscv64`
+- [ ] `linux/s390x`
+
 Releases:
 
 - [x] Publishing to crates.io, with approval
