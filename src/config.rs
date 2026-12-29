@@ -26,6 +26,7 @@ pub const FETCH_INTERVAL: &str = "FORGEJO_RUNNER_FETCH_INTERVAL";
 pub const CAPACITY: &str = "FORGEJO_RUNNER_CAPACITY";
 pub const WORK_DIR: &str = "FORGEJO_RUNNER_WORK_DIR";
 pub const TIMEOUT: &str = "FORGEJO_RUNNER_TIMEOUT";
+pub const SHUTDOWN_TIMEOUT: &str = "FORGEJO_RUNNER_SHUTDOWN_TIMEOUT";
 pub const ENGINE: &str = "FORGEJO_RUNNER_DOCKER_HOST";
 pub const CACHE_DIR: &str = "FORGEJO_RUNNER_CACHE_DIR";
 pub const CACHE_SIZE: &str = "FORGEJO_RUNNER_CACHE_SIZE";
@@ -110,6 +111,8 @@ pub struct Config {
     pub work_dir: PathBuf,
     /// The longest a job may run.
     pub timeout: Duration,
+    /// How long running jobs may go on once the runner is told to stop, before they are cancelled.
+    pub shutdown_timeout: Duration,
     /// The container engine.
     pub engine: Engine,
     /// The cache of `actions/cache`. `None` if it is switched off.
@@ -132,6 +135,8 @@ pub enum ConfigError {
     Token,
     #[error("{0} must be a number of seconds, at least 1")]
     Seconds(&'static str),
+    #[error("{SHUTDOWN_TIMEOUT} must be a number of seconds, 0 for no time")]
+    ShutdownTimeout,
     #[error("{CAPACITY} must be a number of jobs, at least 1")]
     Capacity,
     #[error("{WORK_DIR} must be an absolute path")]
@@ -199,6 +204,13 @@ impl Config {
         };
         let fetch_interval = seconds(FETCH_INTERVAL, DEFAULT_FETCH_INTERVAL)?;
         let timeout = seconds(TIMEOUT, DEFAULT_TIMEOUT)?;
+        let shutdown_timeout = match get(SHUTDOWN_TIMEOUT) {
+            Some(seconds) => seconds
+                .parse()
+                .map(Duration::from_secs)
+                .map_err(|_| ConfigError::ShutdownTimeout)?,
+            None => Duration::ZERO,
+        };
         let capacity = match get(CAPACITY) {
             Some(jobs) => jobs.parse().map_err(|_| ConfigError::Capacity)?,
             None => NonZeroUsize::MIN,
@@ -243,6 +255,7 @@ impl Config {
             capacity,
             work_dir,
             timeout,
+            shutdown_timeout,
             engine,
             cache,
         })
@@ -284,6 +297,21 @@ mod tests {
             assert!(matches!(
                 load(&[(FETCH_INTERVAL, bad)]),
                 Err(ConfigError::Seconds(FETCH_INTERVAL))
+            ));
+        }
+    }
+
+    #[test]
+    fn reads_how_long_jobs_may_go_on_when_stopping() {
+        assert_eq!(load(&[]).unwrap().shutdown_timeout, Duration::ZERO);
+        for (text, seconds) in [("0", 0), ("1800", 1800)] {
+            let read = load(&[(SHUTDOWN_TIMEOUT, text)]).unwrap().shutdown_timeout;
+            assert_eq!(read, Duration::from_secs(seconds));
+        }
+        for bad in ["-1", "30m"] {
+            assert!(matches!(
+                load(&[(SHUTDOWN_TIMEOUT, bad)]),
+                Err(ConfigError::ShutdownTimeout)
             ));
         }
     }

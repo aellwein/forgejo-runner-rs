@@ -39,26 +39,38 @@ To release, set the version in `Cargo.toml` and push a tag of the same name, suc
 
 ## Configuration
 
-| Variable                        | Meaning                                                                      |
-|---------------------------------|------------------------------------------------------------------------------|
-| `FORGEJO_INSTANCE_URL`          | URL of the Forgejo instance                                                  |
-| `FORGEJO_RUNNER_UUID`           | UUID of the runner                                                           |
-| `FORGEJO_RUNNER_TOKEN`          | Token of the runner                                                          |
-| `FORGEJO_RUNNER_TOKEN_FILE`     | File holding the token, instead of `FORGEJO_RUNNER_TOKEN`                    |
-| `FORGEJO_RUNNER_LABELS`         | Comma-separated, such as `self-hosted:host,docker`                           |
-| `FORGEJO_RUNNER_FETCH_INTERVAL` | Seconds between asking for tasks, 2 by default                               |
-| `FORGEJO_RUNNER_WORK_DIR`       | Directory for job workspaces, in the temporary directory by default          |
-| `FORGEJO_RUNNER_TIMEOUT`        | Longest time a job may run, in seconds, 3 hours by default                   |
-| `FORGEJO_RUNNER_CAPACITY`       | How many jobs run at once, 1 by default                                      |
-| `FORGEJO_RUNNER_DOCKER_HOST`    | Address of the container engine, else `DOCKER_HOST` or `/var/run/docker.sock` |
-| `FORGEJO_RUNNER_CACHE_DIR`      | Directory of the cache, `cache` in the work directory by default             |
-| `FORGEJO_RUNNER_CACHE_SIZE`     | Most MiB that the cache takes, 10240 by default, 0 switches it off           |
-| `FORGEJO_RUNNER_CACHE_HOST`     | Name or address under which jobs reach the runner, if it has to be said      |
-| `DOCKER_CERT_PATH`              | Directory with `ca.pem`, `cert.pem` and `key.pem` for an engine on TCP       |
-| `RUST_LOG`                      | Log filter, `info` by default                                                |
+| Variable                          | Meaning                                                                       |
+|-----------------------------------|-------------------------------------------------------------------------------|
+| `FORGEJO_INSTANCE_URL`            | URL of the Forgejo instance                                                   |
+| `FORGEJO_RUNNER_UUID`             | UUID of the runner                                                            |
+| `FORGEJO_RUNNER_TOKEN`            | Token of the runner                                                           |
+| `FORGEJO_RUNNER_TOKEN_FILE`       | File holding the token, instead of `FORGEJO_RUNNER_TOKEN`                     |
+| `FORGEJO_RUNNER_LABELS`           | Comma-separated, such as `self-hosted:host,docker`                            |
+| `FORGEJO_RUNNER_FETCH_INTERVAL`   | Seconds between asking for tasks, 2 by default                                |
+| `FORGEJO_RUNNER_WORK_DIR`         | Directory for job workspaces, in the temporary directory by default           |
+| `FORGEJO_RUNNER_TIMEOUT`          | Longest time a job may run, in seconds, 3 hours by default                    |
+| `FORGEJO_RUNNER_CAPACITY`         | How many jobs run at once, 1 by default                                       |
+| `FORGEJO_RUNNER_SHUTDOWN_TIMEOUT` | Seconds that running jobs may go on when the runner stops, 0 by default       |
+| `FORGEJO_RUNNER_DOCKER_HOST`      | Address of the container engine, else `DOCKER_HOST` or `/var/run/docker.sock` |
+| `FORGEJO_RUNNER_CACHE_DIR`        | Directory of the cache, `cache` in the work directory by default              |
+| `FORGEJO_RUNNER_CACHE_SIZE`       | Most MiB that the cache takes, 10240 by default, 0 switches it off            |
+| `FORGEJO_RUNNER_CACHE_HOST`       | Name or address under which jobs reach the runner, if it has to be said       |
+| `DOCKER_CERT_PATH`                | Directory with `ca.pem`, `cert.pem` and `key.pem` for an engine on TCP        |
+| `RUST_LOG`                        | Log filter, `info` by default                                                 |
 
 A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Without a scheme it runs in a
 `node:26-trixie` container.
+
+## Stopping
+
+On `SIGTERM` or `SIGINT` the runner fetches no more jobs. Those that run have
+`FORGEJO_RUNNER_SHUTDOWN_TIMEOUT` seconds to end, and are then cancelled: steps with `if: always()` or
+`cancelled()` and the post steps of actions still run, and Forgejo learns how the job ended.
+
+Whatever stops the runner has to give it that long, and some time for the cleanup, or the job is left
+behind. Kubernetes kills a pod after 30 seconds by default, see `terminationGracePeriodSeconds`, and
+Docker a container after 10, see `--stop-timeout`. An engine that jobs use has to stay up meanwhile: in
+Kubernetes, run it as a native sidecar, which stops after the runner.
 
 ## What a workflow can use
 
@@ -237,7 +249,7 @@ Runner:
 
 - [x] Several jobs at once
 - [ ] Variables for all jobs
-- [ ] A time limit for running jobs at shutdown
+- [x] A time limit for running jobs at shutdown
 - [ ] Settings for containers: network, privileged, options, allowed volumes, forced pulls
 - [ ] Ephemeral runners and running a single job
 - [ ] Several Forgejo connections
