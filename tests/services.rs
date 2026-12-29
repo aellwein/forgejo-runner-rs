@@ -52,7 +52,7 @@ async fn engine() -> Option<String> {
     let socket = env::var("FORGEJO_RUNNER_TEST_ENGINE").ok()?;
     let engine = Engine::new(socket.parse().unwrap());
     if engine.image(IMAGE).await.unwrap().is_none() {
-        engine.pull(IMAGE, None).await.unwrap();
+        engine.pull(IMAGE, None, None).await.unwrap();
     }
     Some(socket)
 }

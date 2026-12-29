@@ -106,6 +106,25 @@ pub struct Engine {
     tls: Option<Tls>,
 }
 
+/// What a line of the progress of a pull says, or why it failed. As `docker pull` does when it
+/// does not write to a terminal, this leaves out the counts of bytes.
+fn pulled(line: &str) -> Result<Option<String>, EngineError> {
+    let line: Value = serde_json::from_str(line)?;
+    let text = |key| line.get(key).and_then(Value::as_str);
+    if let Some(error) = text("error") {
+        return Err(EngineError::Pull(error.to_owned()));
+    }
+    if line.pointer("/progressDetail/current").is_some() {
+        return Ok(None);
+    }
+    Ok(match (text("stream"), text("id"), text("status")) {
+        (Some(said), ..) => Some(said.trim_end().to_owned()),
+        (None, Some(id), Some(status)) => Some(format!("{id}: {status}")),
+        (None, None, Some(status)) => Some(status.to_owned()),
+        (None, _, None) => None,
+    })
+}
+
 fn query(pairs: &[(&str, &str)]) -> String {
     form_urlencoded::Serializer::new(String::new())
         .extend_pairs(pairs)
@@ -235,7 +254,12 @@ impl Engine {
     /// # Errors
     ///
     /// Fails if the image cannot be pulled.
-    pub async fn pull(&self, image: &str, platform: Option<&str>) -> Result<(), EngineError> {
+    pub async fn pull(
+        &self,
+        image: &str,
+        platform: Option<&str>,
+        said: Option<&mpsc::Sender<String>>,
+    ) -> Result<(), EngineError> {
         let (name, tag) = split_reference(image);
         let mut pairs = vec![("fromImage", name), ("tag", tag)];
         if let Some(platform) = platform {
@@ -243,15 +267,7 @@ impl Engine {
         }
         let path = format!("/images/create?{}", query(&pairs));
         let answer = self.send(Method::POST, &path, None).await?;
-        // The progress comes as lines of JSON, and errors are among them.
-        output::each_line(answer, |line| {
-            let line: Value = serde_json::from_str(line)?;
-            match line.get("error").and_then(Value::as_str) {
-                Some(error) => Err(EngineError::Pull(error.to_owned())),
-                None => Ok(()),
-            }
-        })
-        .await
+        output::each_line(answer, said, pulled).await
     }
 
     /// Creates the container `name`.

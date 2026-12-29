@@ -32,7 +32,7 @@ static WARM_UP: OnceCell<()> = OnceCell::const_new();
 async fn warm_up(socket: &str) {
     let engine = Engine::new(socket.parse::<Address>().unwrap());
     if engine.image(IMAGE).await.unwrap().is_none() {
-        engine.pull(IMAGE, None).await.unwrap();
+        engine.pull(IMAGE, None, None).await.unwrap();
     }
     let name = format!("warm-up-{}", process::id());
     let spec = Spec {

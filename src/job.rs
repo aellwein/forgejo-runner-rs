@@ -28,7 +28,10 @@ use std::{
 };
 
 use serde_json::{Map, Value, json};
-use tokio::time::{self, Instant, MissedTickBehavior};
+use tokio::{
+    sync::mpsc,
+    time::{self, Instant, MissedTickBehavior},
+};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -170,18 +173,17 @@ async fn start_services(
         return Ok(json!({}));
     }
     reporter.log("Starting the services");
-    let mut log = Vec::new();
-    let started = meanwhile(
-        services.start(&mut log),
+    let (said, mut progress) = mpsc::channel(PROGRESS);
+    let waiting = Waiting::for_the_job("starting the services");
+    let started = follow(
+        services.start(&said),
+        &mut progress,
         limits,
-        "starting the services",
+        waiting,
         reporter,
     )
     .await?;
     started.map_err(|problem| {
-        for line in log {
-            reporter.log(line);
-        }
         reporter.log(problem);
         Outcome::Failure
     })
@@ -319,12 +321,46 @@ async fn remove(environment: &Environment, root: &Path, task: i64) {
     }
 }
 
-/// Waits for something that can take long before the steps, such as pulling an image. The task
-/// is reported meanwhile, and can be cancelled or run out of time, `what` it was doing.
+/// How many lines of the progress of some work may wait for the log.
+const PROGRESS: usize = 64;
+
+/// What is waited for.
+#[derive(Clone, Copy)]
+struct Waiting {
+    /// What it is doing, should its time run out.
+    what: &'static str,
+    /// Whether a cancellation of the job ends it.
+    cancellable: bool,
+}
+
+impl Waiting {
+    fn for_the_job(what: &'static str) -> Self {
+        Self {
+            what,
+            cancellable: true,
+        }
+    }
+}
+
+/// Waits for work that can take long and says nothing until it is done, such as fetching actions.
 async fn meanwhile<T>(
     work: impl Future<Output = T>,
     limits: Limits,
-    what: &str,
+    what: &'static str,
+    reporter: &mut Reporter<'_>,
+) -> Result<T, Outcome> {
+    let (_, mut silent) = mpsc::channel(1);
+    let waiting = Waiting::for_the_job(what);
+    follow(work, &mut silent, limits, waiting, reporter).await
+}
+
+/// Waits for something that can take long, such as pulling an image, and logs what it `said` as it
+/// comes. The task is reported meanwhile, and can be cancelled or run out of time.
+async fn follow<T>(
+    work: impl Future<Output = T>,
+    said: &mut mpsc::Receiver<String>,
+    limits: Limits,
+    waiting: Waiting,
     reporter: &mut Reporter<'_>,
 ) -> Result<T, Outcome> {
     tokio::pin!(work);
@@ -332,19 +368,25 @@ async fn meanwhile<T>(
     tokio::pin!(limit);
     let mut ticks = time::interval(limits.report_interval);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
+    let ended = loop {
         tokio::select! {
-            done = &mut work => return Ok(done),
-            () = &mut limit => {
-                reporter.log(format!("Timed out while {what}."));
-                return Err(Outcome::Failure);
-            }
-            _ = ticks.tick() => if matches!(reporter.sync().await, Ok(true)) {
-                reporter.log("The job was cancelled.");
-                return Err(Outcome::Cancelled);
+            Some(line) = said.recv() => reporter.log(line),
+            done = &mut work => break Ok(done),
+            () = &mut limit => break Err(Outcome::Failure),
+            _ = ticks.tick() => if matches!(reporter.sync().await, Ok(true)) && waiting.cancellable {
+                break Err(Outcome::Cancelled);
             }
         }
+    };
+    while let Ok(line) = said.try_recv() {
+        reporter.log(line);
     }
+    match ended {
+        Err(Outcome::Cancelled) => reporter.log("The job was cancelled."),
+        Err(_) => reporter.log(format!("Timed out while {}.", waiting.what)),
+        Ok(_) => {}
+    }
+    ended
 }
 
 /// The container that a job is to run in.
@@ -374,8 +416,13 @@ async fn start_container(
 ) -> Result<Container, Outcome> {
     reporter.log(format!("Starting a container from {image}"));
     let engine = settings.engine.clone();
-    let start = Container::start(engine.clone(), name, root, image, platform, network, env);
-    let outcome = match meanwhile(start, limits, "starting the container", reporter).await {
+    let (said, mut progress) = mpsc::channel(PROGRESS);
+    let start = async {
+        Container::image(&engine, image, platform, Some(&said)).await?;
+        Container::start(engine.clone(), name, root, image, platform, network, env).await
+    };
+    let waiting = Waiting::for_the_job("starting the container");
+    let outcome = match follow(start, &mut progress, limits, waiting, reporter).await {
         Ok(Ok(container)) => return Ok(container),
         Ok(Err(error)) => {
             reporter.log(format!("Cannot start the container: {}", describe(&error)));

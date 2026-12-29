@@ -8,45 +8,12 @@ use http_body_util::BodyExt;
 use hyper::{Response, body::Incoming};
 use tokio::sync::mpsc;
 
+use crate::lines::Lines;
+
 use super::EngineError;
 
-/// Longer lines are split.
-const LONGEST_LINE: usize = 64 * 1024;
 /// A frame starts with the stream, three zeros and its length.
 const HEADER: usize = 8;
-
-/// Collects bytes and gives out whole lines.
-#[derive(Default)]
-struct Lines(Vec<u8>);
-
-impl Lines {
-    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
-        let mut lines = Vec::new();
-        for &byte in bytes {
-            if byte == b'\n' {
-                lines.push(self.take());
-            } else {
-                self.0.push(byte);
-                if self.0.len() >= LONGEST_LINE {
-                    lines.push(self.take());
-                }
-            }
-        }
-        lines
-    }
-
-    fn take(&mut self) -> String {
-        let line = String::from_utf8_lossy(&self.0)
-            .trim_end_matches('\r')
-            .to_owned();
-        self.0.clear();
-        line
-    }
-
-    fn rest(&mut self) -> Option<String> {
-        (!self.0.is_empty()).then(|| self.take())
-    }
-}
 
 /// Takes the frames of stdout and stderr apart and puts their lines together.
 #[derive(Default)]
@@ -93,7 +60,15 @@ pub(super) fn lines_of(answer: Response<Incoming>) -> mpsc::Receiver<String> {
         let mut frames = Frames::default();
         // Once nobody listens, the command can still write without blocking.
         let mut wanted = true;
-        while let Some(Ok(frame)) = body.frame().await {
+        while let Some(frame) = body.frame().await {
+            let frame = match frame {
+                Ok(frame) => frame,
+                Err(error) => {
+                    let cut = format!("The output of the container engine was cut off: {error}");
+                    wanted = wanted && sender.send(cut).await.is_ok();
+                    break;
+                }
+            };
             let Ok(data) = frame.into_data() else {
                 continue;
             };
@@ -108,24 +83,35 @@ pub(super) fn lines_of(answer: Response<Incoming>) -> mpsc::Receiver<String> {
     receiver
 }
 
-/// Calls `with` for each line of the body of an answer.
+/// Reads the lines of the body of an answer, and passes on to `said` what `read` finds in them. It
+/// waits for room there, as no line is to be lost.
 pub(super) async fn each_line(
     answer: Response<Incoming>,
-    mut with: impl FnMut(&str) -> Result<(), EngineError>,
+    said: Option<&mpsc::Sender<String>>,
+    read: fn(&str) -> Result<Option<String>, EngineError>,
 ) -> Result<(), EngineError> {
     let mut body = answer.into_body();
     let mut lines = Lines::default();
-    while let Some(frame) = body.frame().await {
-        let Ok(data) = frame?.into_data() else {
-            continue;
+    let mut ended = false;
+    while !ended {
+        let complete = match body.frame().await {
+            Some(frame) => {
+                let data = frame?.into_data();
+                data.map(|data| lines.push(&data)).unwrap_or_default()
+            }
+            None => {
+                ended = true;
+                lines.rest().into_iter().collect()
+            }
         };
-        for line in lines.push(&data) {
-            if !line.is_empty() {
-                with(&line)?;
+        for line in complete.iter().filter(|line| !line.is_empty()) {
+            if let (Some(line), Some(said)) = (read(line)?, said) {
+                // Nobody listens any more.
+                let _ = said.send(line).await;
             }
         }
     }
-    lines.rest().map_or(Ok(()), |line| with(&line))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -154,13 +140,5 @@ mod tests {
             .collect();
         lines.extend(frames.rest());
         assert_eq!(lines, ["one", "error", "two", "last"]);
-    }
-
-    #[test]
-    fn splits_very_long_lines() {
-        let mut lines = Lines::default();
-        let split = lines.push(&vec![b'a'; LONGEST_LINE + 1]);
-        assert_eq!(split.len(), 1);
-        assert_eq!(lines.rest().as_deref(), Some("a"));
     }
 }
