@@ -9,7 +9,10 @@ use forgejo_runner::{
     config::{self, Config},
     proto::{
         ping::PingResponse,
-        runner::{DeclareRequest, DeclareResponse, Runner, UpdateLogRequest, UpdateLogResponse},
+        runner::{
+            DeclareRequest, DeclareResponse, Runner, UpdateLogRequest, UpdateLogResponse,
+            UpdateTaskRequest,
+        },
     },
     report::{Outcome, Reporter},
 };
@@ -182,4 +185,68 @@ async fn keeps_a_task_going_without_its_summaries() {
     assert_eq!(summarized(501).await, [cut, older]);
     assert_eq!(summarized(404).await, [cut, older]);
     assert_eq!(summarized(500).await, [cut]);
+}
+
+/// Forgejo shows as much of a running step as it is told of, so this cannot wait for its end.
+#[tokio::test]
+async fn sends_all_lines_of_a_running_step_and_how_many_it_has() {
+    let server = MockServer::start().await;
+    Mock::given(path("/api/actions/runner.v1.RunnerService/UpdateTask"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/actions/runner.v1.RunnerService/UpdateLog"))
+        .respond_with(|request: &Request| {
+            let sent = UpdateLogRequest::decode(request.body.as_slice()).unwrap();
+            let ack_index = sent.index + i64::try_from(sent.rows.len()).unwrap();
+            let answer = UpdateLogResponse { ack_index };
+            ResponseTemplate::new(200).set_body_bytes(answer.encode_to_vec())
+        })
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    let mut reporter = Reporter::new(&client, 1, Duration::from_millis(1));
+    reporter.plan(2);
+    reporter.log("before the step");
+    reporter.start_step(0);
+    for line in 0..2500 {
+        reporter.log(line.to_string());
+    }
+
+    reporter.sync().await.unwrap();
+
+    let mut lines = 0;
+    let mut steps = Vec::new();
+    for request in server.received_requests().await.unwrap() {
+        if request.url.path().ends_with("UpdateLog") {
+            let sent = UpdateLogRequest::decode(request.body.as_slice()).unwrap();
+            lines += sent.rows.len();
+        } else {
+            let sent = UpdateTaskRequest::decode(request.body.as_slice()).unwrap();
+            steps = sent.state.unwrap().steps;
+        }
+    }
+    assert_eq!(lines, 2501);
+    assert_eq!((steps[0].log_index, steps[0].log_length), (1, 2500));
+    assert_eq!(steps[1].log_length, 0);
+}
+
+/// It takes them with the next report.
+#[tokio::test]
+async fn does_not_ask_again_and_again_to_take_the_lines() {
+    let server = MockServer::start().await;
+    Mock::given(path("/api/actions/runner.v1.RunnerService/UpdateTask"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/actions/runner.v1.RunnerService/UpdateLog"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    let mut reporter = Reporter::new(&client, 1, Duration::from_millis(1));
+    reporter.log("line");
+
+    reporter.sync().await.unwrap();
 }
