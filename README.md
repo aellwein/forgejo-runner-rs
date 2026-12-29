@@ -8,7 +8,7 @@ from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
 **Status:** it runs `run` steps and JavaScript, composite and Docker actions on the host or in a container,
 with `if`, expressions, `hashFiles`, matrices, service containers, step summaries, artifacts, cache and
-secrets. Reusable workflows, `container` of a job and some other workflow syntax are not supported yet, see
+secrets. Reusable workflows and some other workflow syntax are not supported yet, see
 the [roadmap](#roadmap). A job that needs them fails and says why. It has not been tested thoroughly against
 a live Forgejo instance yet.
 
@@ -86,6 +86,8 @@ The runner fetches over HTTP itself and needs no `git` for that.
   sent in clear text.
 - `pre`, `main` and `post` run with `pre-if` and `post-if`.
 - Actions are fetched anew for every job.
+- A job can name its own `container` with `image` and `env`. It then runs in it, also on a `host` label. It
+  only reaches the cache if the runner has a `docker` label.
 - `hashFiles` works in steps, with the hashes that GitHub computes. In a job in a container it needs
   `find` and `sha256sum` in the image. `--follow-symbolic-links` is not supported.
 - What a step writes to `GITHUB_STEP_SUMMARY` is sent to Forgejo, which shows it if it can: at most 1 MiB
@@ -216,16 +218,16 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] Service containers
 - [x] Step summaries
 - [x] `hashFiles`
+- [x] `container` of a job, with `image` and `env`
 
 Workflow syntax:
 
-- [ ] `container` of a job
 - [ ] `enable-openid-connect`
 - [ ] Reusable workflows
 - [ ] Shells other than `bash` and `sh`
 - [ ] Expressions in `continue-on-error`, `timeout-minutes` and as a whole `env`
 - [ ] The `case` function
-- [ ] `volumes`, `credentials` and more `options` of containers
+- [ ] `volumes`, `credentials`, `ports` and `options` of containers
 
 Runner:
 
