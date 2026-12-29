@@ -46,7 +46,11 @@ pub(super) struct RawStrategy {
 }
 
 /// A value that may also be written as a string.
-fn read<T: FromStr>(value: Option<Value>, or: T, what: &str) -> Result<T, WorkflowError> {
+pub(super) fn read<T: FromStr>(
+    value: Option<Value>,
+    or: T,
+    what: &str,
+) -> Result<T, WorkflowError> {
     let text = match value {
         None => return Ok(or),
         Some(Value::String(text)) => text,

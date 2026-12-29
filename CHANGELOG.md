@@ -3,6 +3,12 @@
 This file lists what changes between releases. The versions follow [SemVer](https://semver.org/) for the
 runner: its configuration, and what it does with a workflow. The library in the crate is not covered.
 
+## Unreleased
+
+### Fixed
+
+- A job or step with `timeout-minutes` failed at once, as Forgejo sends the number as a string.
+
 ## 1.0.0-rc.1 - 2026-12-29
 
 The first release candidate for 1.0.0, and the first release on crates.io.

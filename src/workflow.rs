@@ -127,7 +127,7 @@ struct RawJob {
     defaults: RawDefaults,
     #[serde(default)]
     steps: Vec<RawStep>,
-    timeout_minutes: Option<u64>,
+    timeout_minutes: Option<Value>,
     #[serde(rename = "if")]
     condition: Option<String>,
     #[serde(default)]
@@ -164,7 +164,7 @@ pub(crate) struct RawStep {
     #[serde(default)]
     env: Env,
     working_directory: Option<String>,
-    timeout_minutes: Option<u64>,
+    timeout_minutes: Option<Value>,
     #[serde(default)]
     continue_on_error: bool,
     id: Option<String>,
@@ -176,8 +176,14 @@ pub(crate) struct RawStep {
     other: BTreeMap<String, IgnoredAny>,
 }
 
-fn minutes(minutes: u64) -> Duration {
-    Duration::from_secs(minutes.saturating_mul(60))
+/// A `timeout-minutes`, which the server writes as a string.
+fn time_limit(minutes: Option<Value>) -> Result<Option<Duration>, WorkflowError> {
+    minutes
+        .map(|value| {
+            let minutes: u64 = strategy::read(Some(value), 0, "timeout-minutes")?;
+            Ok(Duration::from_secs(minutes.saturating_mul(60)))
+        })
+        .transpose()
 }
 
 fn unsupported(what: &str) -> WorkflowError {
@@ -237,7 +243,7 @@ impl Step {
             condition: step.condition,
             run,
             env: step.env,
-            timeout: step.timeout_minutes.map(minutes),
+            timeout: time_limit(step.timeout_minutes)?,
             continue_on_error: step.continue_on_error,
         })
     }
@@ -287,7 +293,7 @@ impl Job {
             env: job.env,
             outputs: job.outputs,
             steps,
-            timeout: job.timeout_minutes.map(minutes),
+            timeout: time_limit(job.timeout_minutes)?,
             strategy: job.strategy.read()?,
             services: services?,
             container: job.container.map(RawContainer::read).transpose()?,
@@ -322,6 +328,31 @@ mod tests {
 
     fn parse(job: &str) -> Result<Job, WorkflowError> {
         Job::parse(&format!("on: push\njobs:\n  test:\n{job}"))
+    }
+
+    /// The server writes them as strings, whatever the workflow says.
+    #[test]
+    fn reads_time_limits_as_the_server_sends_them() {
+        for (limit, minutes) in [("2", 2), (r#""2""#, 2), ("'30'", 30)] {
+            let job = parse(&format!(
+                "    runs-on: a\n    timeout-minutes: {limit}\n    \
+                 steps: [{{ run: x, timeout-minutes: {limit} }}]"
+            ))
+            .unwrap();
+            let expected = Some(Duration::from_secs(minutes * 60));
+            assert_eq!((job.timeout, job.steps[0].timeout), (expected, expected));
+        }
+        for bad in ["soon", r#""-1""#, "1.5", "${{ inputs.limit }}"] {
+            for job in [
+                format!("    runs-on: a\n    timeout-minutes: {bad}\n    steps: []"),
+                format!("    runs-on: a\n    steps: [{{ run: x, timeout-minutes: '{bad}' }}]"),
+            ] {
+                assert!(
+                    matches!(parse(&job), Err(WorkflowError::Unsupported(_))),
+                    "{job}"
+                );
+            }
+        }
     }
 
     #[test]
