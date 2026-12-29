@@ -20,7 +20,7 @@ hyper = { version = "=1.13.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "=0.1.23", features = ["tokio"] }
 prost = "=0.14.6"
 prost-types = "=0.14.6"
-reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "system-proxy"] }
+reqwest = { version = "=0.13.6", default-features = false, features = ["rustls-no-provider", "http2", "system-proxy"] }
 rustix = { version = "=1.1.7", default-features = false, features = ["std", "process"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["std", "tls12"] }
 rustls-graviola = "=0.4.6"
