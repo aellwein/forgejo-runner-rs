@@ -392,10 +392,11 @@ async fn runs_as_many_tasks_at_once_as_it_has_slots() {
     )
     .await;
     let (shutdown, requested) = watch::channel(false);
-    let running = tokio::spawn(host_poller(&server, "2").run(requested));
+    let poller = host_poller(&server, "2").with_shutdown_timeout(Duration::from_secs(20));
+    let running = tokio::spawn(poller.run(requested));
     wait_until(async || received::<FetchTaskRequest>(&server, FETCH).await.len() >= 2).await;
 
-    // The tasks that run are finished all the same.
+    // The tasks that run are finished all the same, as there is time for it.
     shutdown.send(true).unwrap();
     time::timeout(Duration::from_secs(20), running)
         .await
@@ -419,6 +420,82 @@ async fn takes_the_next_task_when_a_slot_is_free_again() {
     wait_until(async || succeeded(&server).await.len() == 2).await;
     drop(shutdown);
     time::timeout(Duration::from_secs(20), running)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn logged(server: &MockServer) -> Vec<String> {
+    let logs: Vec<UpdateLogRequest> = received(server, LOG).await;
+    logs.into_iter()
+        .flat_map(|log| log.rows)
+        .map(|row| row.content)
+        .collect()
+}
+
+/// By default nothing waits for a job that runs, but it cleans up and Forgejo learns its end.
+#[tokio::test]
+async fn cancels_the_tasks_that_still_run_when_the_time_to_stop_is_up() {
+    let server = MockServer::start().await;
+    let job = "on: push
+jobs:
+  test:
+    runs-on: test
+    steps:
+      - run: echo started; sleep 60
+      - run: echo cleaned
+        if: always()
+";
+    let task = Task {
+        id: 1,
+        workflow_payload: Some(job.into()),
+        ..Task::default()
+    };
+    offer(&server, vec![task]).await;
+    let (shutdown, requested) = watch::channel(false);
+    let running = tokio::spawn(host_poller(&server, "1").run(requested));
+    wait_until(async || logged(&server).await.iter().any(|line| line == "started")).await;
+
+    shutdown.send(true).unwrap();
+    time::timeout(Duration::from_secs(20), running)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let lines = logged(&server).await;
+    let why = "The runner is stopping, so the job is cancelled.";
+    assert_eq!(lines.iter().filter(|line| *line == why).count(), 1);
+    assert!(lines.iter().any(|line| line == "cleaned"), "{lines:?}");
+    let updates: Vec<UpdateTaskRequest> = received(&server, UPDATE).await;
+    let last = updates.last().and_then(|update| update.state.as_ref());
+    assert_eq!(
+        last.map(|state| state.result()),
+        Some(TaskResult::Cancelled)
+    );
+}
+
+/// A job does not go on only because the server cannot be told about it just now.
+#[tokio::test]
+async fn cancels_a_task_to_stop_also_while_the_server_is_away() {
+    let server = MockServer::start().await;
+    Mock::given(path(UPDATE))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(20)
+        .mount(&server)
+        .await;
+    offer(&server, vec![task(1, "sleep 60")]).await;
+    let (shutdown, requested) = watch::channel(false);
+    let running = tokio::spawn(host_poller(&server, "1").run(requested));
+    wait_until(async || {
+        !received::<UpdateTaskRequest>(&server, UPDATE)
+            .await
+            .is_empty()
+    })
+    .await;
+
+    shutdown.send(true).unwrap();
+
+    time::timeout(Duration::from_secs(40), running)
         .await
         .unwrap()
         .unwrap();

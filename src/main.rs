@@ -70,7 +70,7 @@ async fn serve() -> Result<()> {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
         }
-        info!("stopping after the running tasks");
+        info!("stopping: no more tasks are fetched");
         // Fails only if the poller is gone already.
         let _ = shutdown.send(true);
     });
@@ -100,6 +100,7 @@ async fn serve() -> Result<()> {
     };
     Poller::new(client, config.fetch_interval, settings)
         .with_capacity(config.capacity)
+        .with_shutdown_timeout(config.shutdown_timeout)
         .run(shutdown_requested)
         .await;
     Ok(())

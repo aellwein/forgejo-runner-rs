@@ -6,12 +6,15 @@
 
 mod summaries;
 
-use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime};
-use tokio::time;
+use std::{
+    collections::BTreeMap,
+    mem,
+    time::{Duration, SystemTime},
+};
 
 use reqwest::StatusCode;
 use thiserror::Error;
+use tokio::{sync::watch, time};
 use tracing::warn;
 
 use crate::{
@@ -86,6 +89,10 @@ pub struct Reporter<'a> {
     masker: Masker,
     outputs: BTreeMap<String, String>,
     retry_delay: Duration,
+    /// Turns true when the runner cancels the task itself.
+    stop: Option<watch::Receiver<bool>>,
+    /// Whether the log says so.
+    said_stopping: bool,
 }
 
 impl<'a> Reporter<'a> {
@@ -103,7 +110,14 @@ impl<'a> Reporter<'a> {
             masker: Masker::default(),
             outputs: BTreeMap::new(),
             retry_delay,
+            stop: None,
+            said_stopping: false,
         }
+    }
+
+    /// Cancels the task once `stop` turns true, as if the server asked for it.
+    pub fn cancel_on(&mut self, stop: watch::Receiver<bool>) {
+        self.stop = Some(stop);
     }
 
     pub fn log(&mut self, line: impl Into<String>) {
@@ -182,13 +196,31 @@ impl<'a> Reporter<'a> {
             .saturating_add_unsigned(self.pending.len() as u64)
     }
 
-    /// Sends new lines and the state of the running task. Tells whether the server wants the
-    /// task to stop.
+    /// Sends new lines and the state of the running task. Tells whether the task is to stop,
+    /// because the server or the runner wants it.
     ///
     /// # Errors
     ///
-    /// Fails if the server cannot be reached or refuses the report.
+    /// Fails if the server cannot be reached or refuses the report, unless the runner cancels
+    /// the task.
     pub async fn sync(&mut self) -> Result<bool, ReportError> {
+        let stopping = self.stop.as_ref().is_some_and(|stop| *stop.borrow());
+        if stopping && !mem::replace(&mut self.said_stopping, true) {
+            self.log("The runner is stopping, so the job is cancelled.");
+        }
+        let reported = self.send().await;
+        if !stopping {
+            return reported;
+        }
+        // The task stops, whether or not the server hears of it just now.
+        if let Err(error) = reported {
+            warn!(task = self.task_id, %error, "cannot report the task");
+        }
+        Ok(true)
+    }
+
+    /// Sends what is new, and tells whether the server wants the task to stop.
+    async fn send(&mut self) -> Result<bool, ReportError> {
         // All of them: what waits for the next report shows late.
         while !self.pending.is_empty() {
             let sent = self.pending.len();

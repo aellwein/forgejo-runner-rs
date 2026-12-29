@@ -41,6 +41,10 @@ pub struct Poller {
     running: JoinSet<()>,
     /// The slot of each running task.
     slots: HashMap<task::Id, usize>,
+    /// How long running tasks may go on once no more are fetched.
+    shutdown_timeout: Duration,
+    /// Turns true to cancel the running tasks.
+    stop: watch::Sender<bool>,
 }
 
 impl Poller {
@@ -55,6 +59,8 @@ impl Poller {
             capacity: 1,
             running: JoinSet::new(),
             slots: HashMap::new(),
+            shutdown_timeout: Duration::ZERO,
+            stop: watch::Sender::new(false),
         }
     }
 
@@ -65,8 +71,16 @@ impl Poller {
         self
     }
 
-    /// Fetches and runs tasks until `shutdown` turns true. The tasks that are running then are
-    /// finished first.
+    /// Lets running tasks go on for `timeout` once the runner is told to stop, instead of
+    /// cancelling them right away.
+    #[must_use]
+    pub fn with_shutdown_timeout(mut self, timeout: Duration) -> Self {
+        self.shutdown_timeout = timeout;
+        self
+    }
+
+    /// Fetches and runs tasks until `shutdown` turns true. The tasks that are running then have
+    /// the time to stop to end, and are cancelled if they do not.
     pub async fn run(mut self, mut shutdown: watch::Receiver<bool>) {
         while !*shutdown.borrow() {
             let full = self.slots.len() >= self.capacity;
@@ -88,7 +102,17 @@ impl Poller {
                 }
             }
         }
-        self.finish_running().await;
+        self.wind_down().await;
+    }
+
+    async fn wind_down(&mut self) {
+        let in_time = time::timeout(self.shutdown_timeout, self.finish_running()).await;
+        if in_time.is_err() {
+            info!("cancelling the running tasks");
+            self.stop.send_replace(true);
+            // What cleans up after them still runs.
+            self.finish_running().await;
+        }
     }
 
     /// Fetches once and runs what came back to its end. Tells whether there was a task.
@@ -135,8 +159,11 @@ impl Poller {
         let slot = (0..).find(|slot| !taken.contains(slot)).unwrap_or_default();
         let (client, settings) = (self.client.clone(), Arc::clone(&self.settings));
         let interval = self.interval;
+        let stop = self.stop.subscribe();
         let handle = self.running.spawn(async move {
-            handle(&client, &settings, slot, interval, &task).await;
+            let mut reporter = Reporter::new(&client, task.id, interval);
+            reporter.cancel_on(stop);
+            handle(&settings, slot, &task, reporter).await;
         });
         self.slots.insert(handle.id(), slot);
     }
@@ -153,15 +180,8 @@ impl Poller {
     }
 }
 
-async fn handle(
-    client: &Client,
-    settings: &Settings,
-    slot: usize,
-    interval: Duration,
-    task: &Task,
-) {
+async fn handle(settings: &Settings, slot: usize, task: &Task, mut reporter: Reporter<'_>) {
     info!(task = task.id, "task received");
-    let mut reporter = Reporter::new(client, task.id, interval);
     let outcome = job::run(task, settings, slot, &mut reporter).await;
     match reporter.finish(outcome).await {
         Ok(()) => info!(task = task.id, ?outcome, "task reported"),
