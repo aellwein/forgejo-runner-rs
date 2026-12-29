@@ -5,6 +5,7 @@
 //! The job of a task, parsed from its workflow. Only what can be run faithfully is accepted:
 //! anything else is an error, so that no condition or setting is silently ignored.
 
+mod call;
 mod container;
 mod service;
 mod strategy;
@@ -12,6 +13,7 @@ mod strategy;
 use std::{collections::BTreeMap, time::Duration};
 
 use serde::{Deserialize, de::IgnoredAny};
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::action::Uses;
@@ -68,6 +70,8 @@ pub struct Job {
     pub strategy: Strategy,
     pub services: Vec<Service>,
     pub container: Option<JobContainer>,
+    /// What a called workflow was given, see [`Job::show_call_inputs`].
+    pub call_inputs: Map<String, Value>,
 }
 
 #[derive(Debug, Error)]
@@ -76,12 +80,16 @@ pub enum WorkflowError {
     Yaml(#[from] Box<serde_saphyr::Error>),
     #[error("the workflow must hold exactly one job")]
     JobCount,
+    #[error("Forgejo did not expand the workflow that this job calls; remove its `runs-on`")]
+    Unexpanded,
     #[error("{0} is not supported yet")]
     Unsupported(String),
 }
 
 #[derive(Deserialize)]
 struct RawWorkflow {
+    #[serde(default)]
+    on: Value,
     #[serde(default)]
     env: Env,
     #[serde(default)]
@@ -247,6 +255,9 @@ impl Job {
         let (Some(job), None) = (jobs.next(), jobs.next()) else {
             return Err(WorkflowError::JobCount);
         };
+        if job.other.contains_key("uses") {
+            return Err(WorkflowError::Unexpanded);
+        }
         refuse_keys("job", &job.other)?;
 
         let shell = job.defaults.run.shell.or(workflow.defaults.run.shell);
@@ -280,12 +291,33 @@ impl Job {
             strategy: job.strategy.read()?,
             services: services?,
             container: job.container.map(RawContainer::read).transpose()?,
+            call_inputs: call::inputs(&workflow.on),
         })
+    }
+
+    /// Puts the values that the job of a called workflow was given into the `inputs` context.
+    pub fn show_call_inputs(&self, contexts: &mut Map<String, Value>) {
+        let called = contexts
+            .get("github")
+            .and_then(|github| github.get("event_name"))
+            .is_some_and(|event| event == "workflow_call");
+        // Other triggers declare defaults that must not replace what the event says.
+        if !called {
+            return;
+        }
+        let mut inputs = match contexts.remove("inputs") {
+            Some(Value::Object(inputs)) => inputs,
+            _ => Map::new(),
+        };
+        inputs.extend(self.call_inputs.clone());
+        contexts.insert("inputs".to_owned(), inputs.into());
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn parse(job: &str) -> Result<Job, WorkflowError> {
@@ -368,6 +400,43 @@ jobs:
         let job = "    runs-on: a\n    enable-openid-connect: true\n    steps: [{ run: x }]";
 
         assert!(parse(job).is_ok());
+    }
+
+    #[test]
+    fn shows_what_a_called_workflow_was_given() {
+        let job = Job::parse(
+            "on: { workflow_call: { inputs: { a: { type: string, default: given } } } }
+jobs: { test: { runs-on: a, steps: [{ run: x }] } }",
+        )
+        .unwrap();
+        for (event, before, after) in [
+            (
+                "workflow_call",
+                json!({ "a": "event", "b": 1 }),
+                json!({ "a": "given", "b": 1 }),
+            ),
+            ("workflow_call", Value::Null, json!({ "a": "given" })),
+            (
+                "workflow_dispatch",
+                json!({ "a": "event" }),
+                json!({ "a": "event" }),
+            ),
+        ] {
+            let mut contexts = Map::new();
+            contexts.insert("github".to_owned(), json!({ "event_name": event }));
+            contexts.insert("inputs".to_owned(), before);
+
+            job.show_call_inputs(&mut contexts);
+
+            assert_eq!(contexts["inputs"], after, "{event}");
+        }
+    }
+
+    #[test]
+    fn says_that_a_called_workflow_was_not_expanded() {
+        let read = parse("    runs-on: a\n    uses: ./w.yml\n    secrets: inherit");
+
+        assert!(matches!(read, Err(WorkflowError::Unexpanded)));
     }
 
     #[test]
