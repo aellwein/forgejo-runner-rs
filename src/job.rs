@@ -73,10 +73,16 @@ pub struct Settings {
     pub runner: Uuid,
 }
 
-/// Runs `task` and writes its log and the state of its steps to `reporter`.
+/// Runs `task` and writes its log and the state of its steps to `reporter`. Tasks that run at
+/// the same time have different `slot`s.
 ///
 /// The task holds secrets, so it must not be logged as a whole.
-pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) -> Outcome {
+pub async fn run(
+    task: &Task,
+    settings: &Settings,
+    slot: usize,
+    reporter: &mut Reporter<'_>,
+) -> Outcome {
     let github = context::github(task);
     for secret in context::secrets_of(task, &github) {
         reporter.mask(secret);
@@ -144,6 +150,7 @@ pub async fn run(task: &Task, settings: &Settings, reporter: &mut Reporter<'_>) 
                 name: &name,
                 network: services.network(),
                 env: &container_env,
+                slot,
             };
             run_with_services(settings, limits, &job, backend, facts, contexts, reporter).await
         }
@@ -191,6 +198,7 @@ struct Facts<'a> {
     network: Option<&'a str>,
     /// The environment of the container of the job.
     env: &'a Env,
+    slot: usize,
 }
 
 /// Runs the steps of a job in its container or on the host.
@@ -209,6 +217,7 @@ async fn run_with_services(
         name,
         network,
         env,
+        slot,
     } = facts;
     let containerised = matches!(backend, Backend::Container { .. });
     let (environment, root) = match backend {
@@ -252,7 +261,7 @@ async fn run_with_services(
         directories,
         engine: settings.engine.clone(),
         name: name.to_owned(),
-        images: format!("forgejo-runner-rs-{}", settings.runner),
+        images: images_of(settings.runner, slot),
     };
     let mut env = context::default_env(github);
     env.extend(context::service_env(github, &settings.server));
@@ -281,6 +290,15 @@ async fn run_with_services(
     };
     remove(&place.environment, place.directories.root(), task.id).await;
     outcome
+}
+
+/// The repository of the images that are built for the jobs of a slot. Tags are named after
+/// actions, so jobs that run at the same time must not share one.
+fn images_of(runner: Uuid, slot: usize) -> String {
+    match slot {
+        0 => format!("forgejo-runner-rs-{runner}"),
+        _ => format!("forgejo-runner-rs-{runner}-{slot}"),
+    }
 }
 
 /// Where a job runs, and its directory there.
@@ -419,4 +437,17 @@ async fn execute(
     let outcome = steps::run(limits, job, actions, bring, place, &mut state, reporter).await;
     outputs::set(job, &state.after_the_steps(), reporter);
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gives_each_slot_images_of_its_own() {
+        let runner = Uuid::nil();
+        let first = images_of(runner, 0);
+        assert_eq!(first, format!("forgejo-runner-rs-{runner}"));
+        assert_eq!(images_of(runner, 2), format!("{first}-2"));
+    }
 }
