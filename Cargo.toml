@@ -17,7 +17,7 @@ gix = { version = "=0.91.0", default-features = false, features = ["blocking-net
 gix-transport = { version = "=0.63.0", default-features = false, features = ["http-client-reqwest", "http-client-insecure-credentials"] }
 http-body-util = { version = "=0.1.5", features = ["channel"] }
 hyper = { version = "=1.13.1", features = ["client", "http1", "server"] }
-hyper-util = { version = "=0.1.22", features = ["tokio"] }
+hyper-util = { version = "=0.1.23", features = ["tokio"] }
 prost = "=0.14.6"
 prost-types = "=0.14.6"
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "system-proxy"] }
