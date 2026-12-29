@@ -8,7 +8,7 @@ from [Forgejo Runner](https://code.forgejo.org/forgejo/runner).
 
 **Status:** it runs `run` steps and JavaScript, composite and Docker actions on the host or in a container,
 with `if`, expressions, `hashFiles`, matrices, service containers, step summaries, artifacts, cache and
-secrets. Reusable workflows and some other workflow syntax are not supported yet, see
+secrets. Some workflow syntax is not supported yet, see
 the [roadmap](#roadmap). A job that needs them fails and says why. It has not been tested thoroughly against
 a live Forgejo instance yet.
 
@@ -220,10 +220,10 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] `hashFiles`
 - [x] `container` of a job, with `image` and `env`
 - [x] `enable-openid-connect`
+- [x] Reusable workflows that Forgejo expands, which needs a calling job without `runs-on`
 
 Workflow syntax:
 
-- [ ] Reusable workflows
 - [ ] Shells other than `bash` and `sh`
 - [ ] Expressions in `continue-on-error`, `timeout-minutes` and as a whole `env`
 - [ ] The `case` function

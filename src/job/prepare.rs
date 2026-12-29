@@ -42,6 +42,7 @@ pub(super) fn job(
     let payload = str::from_utf8(payload).map_err(|_| "The workflow is not UTF-8.")?;
     let job = Job::parse(payload).map_err(|error| cannot(&error))?;
     contexts.extend(job.strategy.contexts());
+    job.show_call_inputs(contexts);
 
     let scope = Scope {
         contexts,
