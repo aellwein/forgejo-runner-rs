@@ -383,6 +383,13 @@ jobs:
           case "$VERSION" in
             *-*) yq -i '.annotations["artifacthub.io/prerelease"] = "true"' chart/Chart.yaml ;;
           esac
+          # Artifact Hub cannot find the images itself, as the chart does not render without values.
+          RUNNER="$(yq '.image.repository + "@" + .image.hash' chart/values.yaml)"
+          PODMAN="$(yq '.engine.podman.image | .repository + ":" + .tag' chart/values.yaml)"
+          DOCKER="$(yq '.engine.docker.image | .repository + ":" + .tag' chart/values.yaml)"
+          IMAGES="$(printf -- '- name: %s\n  image: %s\n' forgejo-runner-rs "$RUNNER" podman "$PODMAN" docker "$DOCKER")"
+          export IMAGES
+          yq -e -i '.annotations["artifacthub.io/images"] = strenv(IMAGES)' chart/Chart.yaml
 
       - name: Import GPG key
         id: gpg
