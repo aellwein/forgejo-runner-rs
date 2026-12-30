@@ -57,7 +57,12 @@ async fn serve() -> Result<()> {
         "forgejo-runner-rs starts"
     );
 
-    let config = Config::load(|name| env::var(name).ok()).context("invalid configuration")?;
+    // A variable that is not Unicode is left out, as it is where the others are read.
+    let variables = env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    let config = Config::load(|name| env::var(name).ok())
+        .and_then(|config| config.with_job_env(variables))
+        .context("invalid configuration")?;
     if !config.url.is_encrypted() {
         warn!("the server URL uses http, so the runner token is sent unencrypted");
     }
@@ -112,6 +117,7 @@ async fn serve() -> Result<()> {
         labels: config.labels,
         work_dir: config.work_dir,
         timeout: config.timeout,
+        job_env: config.job_env,
         report_interval: Duration::from_secs(1),
         engine: config.engine,
         runner: config.uuid,

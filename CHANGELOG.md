@@ -3,6 +3,12 @@
 This file lists what changes between releases. The versions follow [SemVer](https://semver.org/) for the
 runner: its configuration, and what it does with a workflow. The library in the crate is not covered.
 
+## Unreleased
+
+### Added
+
+- `FORGEJO_RUNNER_ENV_<NAME>` gives every job the variable `<NAME>`.
+
 ## 1.2.0 - 2026-12-30
 
 ### Added
