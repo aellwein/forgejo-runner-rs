@@ -3,6 +3,16 @@
 This file lists what changes between releases. The versions follow [SemVer](https://semver.org/) for the
 runner: its configuration, and what it does with a workflow. The library in the crate is not covered.
 
+## Unreleased
+
+### Added
+
+- The first line of the log names the version and the commit of the runner, and `--version` prints them.
+
+### Changed
+
+- An argument other than `--version` is an error. Before, it was ignored and the runner started.
+
 ## 1.0.0 - 2026-12-30
 
 The first stable release, and the first on crates.io besides its release candidates.

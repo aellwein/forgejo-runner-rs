@@ -70,6 +70,9 @@ A release is made from `main`:
 
 ## Configuration
 
+The runner is configured by environment variables. The only argument is `--version`, which prints the version
+and the commit.
+
 | Variable                          | Meaning                                                                       |
 |-----------------------------------|-------------------------------------------------------------------------------|
 | `FORGEJO_INSTANCE_URL`            | URL of the Forgejo instance                                                   |

@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use forgejo_runner::{
     cache::Cache, client::Client, config::Config, init, job::Settings, label::Backend,
     poll::Poller, proto::runner::DeclareRequest,
@@ -20,7 +20,20 @@ use tokio::{
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Set by the build script.
+const COMMIT: &str = env!("FORGEJO_RUNNER_COMMIT");
+
 fn main() -> Result<ExitCode> {
+    if let Some(argument) = env::args_os().nth(1) {
+        ensure!(
+            argument == "--version",
+            "unknown argument {argument:?}: the runner is configured by environment variables, and \
+             takes --version only"
+        );
+        println!("forgejo-runner {VERSION} ({COMMIT})");
+        return Ok(ExitCode::SUCCESS);
+    }
     if process::id() == 1 {
         let code = init::run().context("cannot run as the first process")?;
         return Ok(ExitCode::from(code));
@@ -38,6 +51,11 @@ async fn serve() -> Result<()> {
         )
         .with_writer(io::stderr)
         .init();
+    info!(
+        version = VERSION,
+        commit = COMMIT,
+        "forgejo-runner-rs starts"
+    );
 
     let config = Config::load(|name| env::var(name).ok()).context("invalid configuration")?;
     if !config.url.is_encrypted() {
@@ -46,7 +64,7 @@ async fn serve() -> Result<()> {
 
     let client = Client::new(&config)?;
     let request = DeclareRequest {
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: VERSION.to_owned(),
         labels: config
             .labels
             .iter()
