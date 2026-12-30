@@ -124,6 +124,12 @@ pub async fn run_task(
             _ => return None,
         })
     })
+    .unwrap()
+    // What every job of these tests gets from the runner.
+    .with_job_env(
+        [("EVERY_JOB", "configured"), ("CI", "configured")]
+            .map(|(name, value)| (format!("{}{name}", config::JOB_ENV), value.to_owned())),
+    )
     .unwrap();
     // Without an engine nothing runs in a container, so nothing needs the network.
     let containers = socket.starts_with("tcp://") || Path::new(socket).exists();
@@ -134,6 +140,7 @@ pub async fn run_task(
         labels: config.labels.clone(),
         work_dir: work_dir.clone(),
         timeout,
+        job_env: config.job_env.clone(),
         report_interval: Duration::from_millis(50),
         engine: config.engine.clone(),
         // Tests that run at the same time, or again, must not meet.

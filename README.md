@@ -91,11 +91,25 @@ and the commit.
 | `FORGEJO_RUNNER_CACHE_DIR`        | Directory of the cache, `cache` in the work directory by default              |
 | `FORGEJO_RUNNER_CACHE_SIZE`       | Most MiB that the cache takes, 10240 by default, 0 switches it off            |
 | `FORGEJO_RUNNER_CACHE_HOST`       | Name or address under which jobs reach the runner, if it has to be said       |
+| `FORGEJO_RUNNER_ENV_<NAME>`       | Gives every job the variable `<NAME>`, see [below](#variables-for-all-jobs)   |
 | `DOCKER_CERT_PATH`                | Directory with `ca.pem`, `cert.pem` and `key.pem` for an engine on TCP        |
 | `RUST_LOG`                        | Log filter, `info` by default                                                 |
 
 A label is `name[:host]` or `name[:docker[://image]][?platform=os/arch]`. Without a scheme it runs in a
 `node:26-trixie` container.
+
+## Variables for all jobs
+
+A variable `FORGEJO_RUNNER_ENV_<NAME>` of the runner is the variable `<NAME>` of every job, such as
+`FORGEJO_RUNNER_ENV_HTTP_PROXY` for a proxy.
+
+- The steps get it, on the host and in containers, including those of actions. Expressions find it in `env`.
+  Service containers and the builds of images for actions do not.
+- `env` of the workflow, the job and the step overrides it, and so does what steps write to `GITHUB_ENV`.
+- The variables that the runner sets about the job override it too. Names that start with `GITHUB_` or
+  `FORGEJO_` are refused.
+- Its value is not masked in the log, and every workflow can read it. Give credentials to workflows as
+  secrets instead.
 
 ## Stopping
 
@@ -284,7 +298,7 @@ Workflow syntax:
 Runner:
 
 - [x] Several jobs at once
-- [ ] Variables for all jobs
+- [x] Variables for all jobs
 - [x] A time limit for running jobs at shutdown
 - [ ] Settings for containers: network, privileged, options, allowed volumes, forced pulls
 - [ ] Ephemeral runners and running a single job

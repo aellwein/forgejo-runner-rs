@@ -39,6 +39,14 @@ images in full, such as `docker.io/library/debian:trixie`, as Podman needs it.
 The image of the runner has no shell, so `host` labels need an image of your own, with the runner at
 `/bin/forgejo-runner` and what your jobs need. Set it with `image.repository`, `image.tag` and an empty `image.hash`.
 
+Every job gets the variable `<NAME>` of a `FORGEJO_RUNNER_ENV_<NAME>` of the runner:
+
+```yaml
+extraEnv:
+  - name: FORGEJO_RUNNER_ENV_HTTP_PROXY
+    value: http://proxy.example.org:3128
+```
+
 ## Values
 
 | Key                                      | Default          | Purpose                                                |

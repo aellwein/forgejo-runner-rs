@@ -68,6 +68,8 @@ pub struct Settings {
     pub work_dir: PathBuf,
     /// The longest a job may run.
     pub timeout: Duration,
+    /// The variables that every job gets. Those of the runner and of the workflow override them.
+    pub job_env: Env,
     /// How often the log and the state of a running task are sent.
     pub report_interval: Duration,
     /// The socket of the container engine.
@@ -265,7 +267,8 @@ async fn run_with_services(
         name: name.to_owned(),
         images: images_of(settings.runner, slot),
     };
-    let mut env = context::default_env(github);
+    let mut env = settings.job_env.clone();
+    env.extend(context::default_env(github));
     env.extend(context::service_env(github, &settings.server));
     // The job has its access to the cache for as long as this is held.
     let lease = settings

@@ -15,6 +15,7 @@ use crate::{
     cache,
     engine::{Address, AddressError, Engine, Tls, TlsError},
     label::{Label, LabelError},
+    workflow::Env,
 };
 
 pub const URL: &str = "FORGEJO_INSTANCE_URL";
@@ -31,6 +32,8 @@ pub const ENGINE: &str = "FORGEJO_RUNNER_DOCKER_HOST";
 pub const CACHE_DIR: &str = "FORGEJO_RUNNER_CACHE_DIR";
 pub const CACHE_SIZE: &str = "FORGEJO_RUNNER_CACHE_SIZE";
 pub const CACHE_HOST: &str = "FORGEJO_RUNNER_CACHE_HOST";
+/// Starts the names of the variables that every job gets: what follows is the name in the job.
+pub const JOB_ENV: &str = "FORGEJO_RUNNER_ENV_";
 /// What other tools use, so it counts if `ENGINE` is not set.
 pub const DOCKER_HOST: &str = "DOCKER_HOST";
 /// The directory of the certificates for an engine on TCP, as other tools know it.
@@ -117,6 +120,8 @@ pub struct Config {
     pub engine: Engine,
     /// The cache of `actions/cache`. `None` if it is switched off.
     pub cache: Option<cache::Options>,
+    /// The variables that every job gets.
+    pub job_env: Env,
 }
 
 #[derive(Debug, Error)]
@@ -154,6 +159,11 @@ pub enum ConfigError {
     CacheSize,
     #[error("{CACHE_DIR} must be an absolute path")]
     CacheDir,
+    #[error(
+        "{JOB_ENV}{0} cannot be used: a job variable needs a name, and those that start with \
+         GITHUB_ or FORGEJO_ are set by the runner"
+    )]
+    JobVariable(String),
     #[error(transparent)]
     Label(#[from] LabelError),
 }
@@ -258,7 +268,30 @@ impl Config {
             shutdown_timeout,
             engine,
             cache,
+            job_env: Env::new(),
         })
+    }
+
+    /// Takes the variables for jobs from `variables`, the environment of the runner: those whose
+    /// names start with [`JOB_ENV`]. Their values are taken as they are.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a job variable has no name, or one that only the runner sets.
+    pub fn with_job_env(
+        mut self,
+        variables: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<Self, ConfigError> {
+        for (variable, value) in variables {
+            let Some(name) = variable.strip_prefix(JOB_ENV) else {
+                continue;
+            };
+            if name.is_empty() || name.starts_with("GITHUB_") || name.starts_with("FORGEJO_") {
+                return Err(ConfigError::JobVariable(name.to_owned()));
+            }
+            self.job_env.insert(name.to_owned(), value);
+        }
+        Ok(self)
     }
 }
 
@@ -404,6 +437,33 @@ mod tests {
             engine(&[(ENGINE, "ssh://localhost")]),
             Err(ConfigError::Engine(_))
         ));
+    }
+
+    #[test]
+    fn takes_the_variables_for_jobs() {
+        let with = |variables: &[(&str, &str)]| {
+            let variables = variables
+                .iter()
+                .map(|&(name, value)| (name.to_owned(), value.to_owned()));
+            load(&[]).unwrap().with_job_env(variables)
+        };
+        let config = with(&[
+            ("FORGEJO_RUNNER_ENV_HTTP_PROXY", "http://proxy:3128"),
+            ("FORGEJO_RUNNER_ENV_EMPTY", ""),
+            (TOKEN, "not-a-real-token"),
+            ("HOME", "/root"),
+        ])
+        .unwrap();
+        let expected = [("EMPTY", ""), ("HTTP_PROXY", "http://proxy:3128")];
+        let expected = expected.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        assert_eq!(config.job_env, Env::from(expected));
+        for name in ["", "GITHUB_REF", "FORGEJO_ACTIONS"] {
+            let variable = format!("{JOB_ENV}{name}");
+            assert!(matches!(
+                with(&[(&variable, "x")]),
+                Err(ConfigError::JobVariable(refused)) if refused == name
+            ));
+        }
     }
 
     #[test]

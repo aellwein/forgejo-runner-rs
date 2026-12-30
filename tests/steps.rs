@@ -60,6 +60,28 @@ async fn runs_the_steps_and_reports_each_one() {
 }
 
 #[tokio::test]
+async fn gives_every_job_the_configured_variables() {
+    let report = run(
+        "job-env",
+        r#"    runs-on: test
+    steps:
+      - run: echo "$EVERY_JOB ${{ env.EVERY_JOB }} $CI"
+      - run: echo "$EVERY_JOB"
+        env: { EVERY_JOB: from-the-step }
+      - run: echo "EVERY_JOB=from-a-step" >> "$GITHUB_ENV"
+      - run: echo "$EVERY_JOB"
+"#,
+    )
+    .await;
+
+    assert_eq!(report.result(), TaskResult::Success);
+    // What the runner itself says about the job is not up to the configuration.
+    assert_eq!(report.log_of(0), ["configured configured true"]);
+    assert_eq!(report.log_of(1), ["from-the-step"]);
+    assert_eq!(report.log_of(3), ["from-a-step"]);
+}
+
+#[tokio::test]
 async fn skips_the_steps_after_a_failure() {
     let report = run(
         "failure",
