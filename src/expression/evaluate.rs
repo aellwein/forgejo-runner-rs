@@ -83,6 +83,10 @@ impl Scope<'_> {
                     }
                 }
             }
+            // It evaluates only what it needs, unlike the other functions.
+            Expression::Call(name, arguments) if name.eq_ignore_ascii_case("case") => {
+                self.case(name, arguments)?.into()
+            }
             Expression::Call(name, arguments) => {
                 let arguments = arguments
                     .iter()
@@ -95,6 +99,25 @@ impl Scope<'_> {
                 }
             }
         })
+    }
+
+    /// `case(predicate, value, …, default)`: the value of the first predicate that is true, as it
+    /// is. What follows that predicate and value is not evaluated.
+    fn case(&self, name: &str, arguments: &[Expression]) -> Result<Value, ExpressionError> {
+        let wrong = || ExpressionError::Arguments(name.to_owned());
+        let (default, pairs) = arguments.split_last().ok_or_else(wrong)?;
+        let (pairs, odd) = pairs.as_chunks::<2>();
+        if pairs.is_empty() || !odd.is_empty() {
+            return Err(wrong());
+        }
+        for [predicate, value] in pairs {
+            match self.evaluate(predicate)? {
+                Value::Bool(true) => return self.evaluate(value),
+                Value::Bool(false) => {}
+                other => return Err(ExpressionError::Predicate(to_text(&other))),
+            }
+        }
+        self.evaluate(default)
     }
 
     /// Hashing takes time and may run elsewhere, so it is not done here.

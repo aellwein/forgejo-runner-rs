@@ -8,6 +8,8 @@ runner: its configuration, and what it does with a workflow. The library in the 
 ### Added
 
 - `FORGEJO_RUNNER_ENV_<NAME>` gives every job the variable `<NAME>`.
+- The `case` function in expressions. It keeps the type of the value it chooses, as GitHub does; Forgejo Runner
+  turns it into text.
 
 ## 1.2.0 - 2026-12-30
 

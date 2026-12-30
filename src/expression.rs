@@ -39,6 +39,8 @@ pub enum ExpressionError {
     Hashing(String),
     #[error("wrong arguments for `{0}`")]
     Arguments(String),
+    #[error("`case` needs a true or false to decide by, not {0:?}")]
+    Predicate(String),
     #[error("unclosed quote in {0:?}")]
     Quote(String),
 }
@@ -204,6 +206,19 @@ mod tests {
             ("join('one')", "one"),
             ("join(env.*, '+')", ""),
             ("join(github.run_number.*)", ""),
+            ("case(true, 'a', 'b')", "a"),
+            ("case(false, 'a', 'b')", "b"),
+            ("case(1 == 2, 'a', 2 == 2, 'b', 'c')", "b"),
+            ("CASE(false, 'a', false, 'b', 'c')", "c"),
+            // The value keeps its type.
+            ("case(true, false, true) || 'no'", "no"),
+            ("case(true, github.event, null).commits[0].id", "a"),
+            // What is not chosen is not evaluated.
+            (
+                "case(true, 'a', matrix.os, fromJSON('{'), hashFiles('x'))",
+                "a",
+            ),
+            ("case(false, fromJSON('{'), 'b')", "b"),
             (
                 "success() && !failure() && !cancelled() && always()",
                 "true",
@@ -230,6 +245,9 @@ mod tests {
             "format('{', 1)",
             "fromJSON('{')",
             "contains(1)",
+            "case()",
+            "case(true, 'a')",
+            "case(false, 'a', true, 'b')",
         ] {
             assert!(eval(expression).is_err(), "{expression}");
         }
@@ -245,6 +263,13 @@ mod tests {
             eval("hashFiles()"),
             Err(ExpressionError::Arguments("hashFiles".to_owned()))
         );
+        for (expression, predicate) in [
+            ("case('true', 'a', 'b')", "true"),
+            ("case(false, 'a', 1, 'b', 'c')", "1"),
+        ] {
+            let refused = Err(ExpressionError::Predicate(predicate.to_owned()));
+            assert_eq!(eval(expression), refused, "{expression}");
+        }
         assert_eq!(
             eval("toYaml('a')"),
             Err(ExpressionError::Function("toYaml".to_owned()))
