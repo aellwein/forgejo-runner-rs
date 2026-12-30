@@ -18,9 +18,10 @@ the [roadmap](#roadmap). A job that needs them fails and says why.
 ## Scope
 
 - Linux on arm64 and amd64, as a small static binary.
-- TLS uses [`rustls-graviola`](https://docs.rs/rustls-graviola), so no C crypto library is built. It
-  needs AES and SHA-2 instructions on arm64 (a Raspberry Pi 4 lacks them), and a CPU from about 2014
-  on amd64.
+- TLS uses [`rustls-graviola`](https://docs.rs/rustls-graviola) on `amd64` and `arm64`, so that no C crypto
+  library is built there. Graviola needs AES and SHA-2 instructions on `arm64` (a Raspberry Pi 4 lacks
+  them), and a CPU from about 2014 on `amd64`. Other architectures use
+  [`aws-lc-rs`](https://docs.rs/aws-lc-rs), which needs a C compiler to build.
 - Jobs run in containers through the Docker-compatible API (Podman, Docker) or on the host.
 - Configuration comes from the environment. Create the runner in Forgejo and pass its UUID and token.
 - No Gitea compatibility, no LXC, no `register` command and no `.runner` file.
@@ -290,8 +291,8 @@ Runner:
 - [ ] An external cache server
 - [ ] Instances with certificates that cannot be verified
 
-Platforms, besides amd64 and arm64. TLS needs another crypto library for them, as `rustls-graviola` supports
-amd64 and arm64 only:
+Platforms, besides amd64 and arm64. TLS uses `aws-lc-rs` for them, as `rustls-graviola` supports amd64 and
+arm64 only. Builds and releases for them are still to be done:
 
 - [ ] `linux/arm/v7`
 - [ ] `linux/ppc64le`

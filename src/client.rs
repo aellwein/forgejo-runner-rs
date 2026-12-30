@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::{
     config::Config,
     proto::{ping, runner},
+    tls,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -68,7 +69,7 @@ impl Client {
     /// Fails if TLS cannot be set up.
     pub fn new(config: &Config) -> Result<Self, ClientError> {
         // Fails only if a provider is installed already, which serves as well.
-        let _ = rustls_graviola::default_provider().install_default();
+        let _ = tls::provider().install_default();
 
         let mut headers = HeaderMap::new();
         headers.insert(

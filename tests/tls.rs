@@ -15,6 +15,7 @@ use std::{
 use forgejo_runner::{
     config::{self, Config, ConfigError},
     engine::{Engine, EngineError},
+    tls,
 };
 use rustls::{
     RootCertStore, ServerConfig, SupportedProtocolVersion,
@@ -96,7 +97,7 @@ impl Certificates {
     async fn engine_speaking(&self, version: &'static SupportedProtocolVersion) -> String {
         let mut authorities = RootCertStore::empty();
         authorities.add(self.certificate("ca.pem")).unwrap();
-        let provider = Arc::new(rustls_graviola::default_provider());
+        let provider = Arc::new(tls::provider());
         let clients = WebPkiClientVerifier::builder_with_provider(
             Arc::new(authorities),
             Arc::clone(&provider),

@@ -6,7 +6,10 @@
 
 use std::{env, fs, path::PathBuf, process};
 
-use forgejo_runner::cache::{Cache, Lease, Options, Scope};
+use forgejo_runner::{
+    cache::{Cache, Lease, Options, Scope},
+    tls,
+};
 use reqwest::{Client, Method, StatusCode, header};
 use serde_json::{Value, json};
 use tokio::{
@@ -42,7 +45,7 @@ fn lease(cache: &Cache) -> Lease {
 
 fn client() -> Client {
     // Fails only if another test installed it already.
-    let _ = rustls_graviola::default_provider().install_default();
+    let _ = tls::provider().install_default();
     Client::builder().no_proxy().build().unwrap()
 }
 
