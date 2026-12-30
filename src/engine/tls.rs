@@ -24,6 +24,8 @@ use thiserror::Error;
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
+use crate::tls;
+
 #[derive(Debug, Error)]
 pub enum TlsError {
     #[error("cannot read {path}")]
@@ -75,7 +77,7 @@ impl Tls {
         let path = directory.join("key.pem");
         let key = PrivateKeyDer::from_pem_file(&path)
             .map_err(|source| TlsError::File { path, source })?;
-        let provider = Arc::new(rustls_graviola::default_provider());
+        let provider = Arc::new(tls::provider());
         let config = ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&TLS13])?
             .with_root_certificates(roots)

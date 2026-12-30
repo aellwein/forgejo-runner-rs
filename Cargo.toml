@@ -28,7 +28,6 @@ prost-types = "=0.14.6"
 reqwest = { version = "=0.13.6", default-features = false, features = ["rustls-no-provider", "http2", "system-proxy"] }
 rustix = { version = "=1.1.7", default-features = false, features = ["std", "process"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["std", "tls12"] }
-rustls-graviola = "=0.4.6"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde-saphyr = "=3.2.0"
 serde_json = "=1.0.157"
@@ -46,6 +45,14 @@ uuid = { version = "=1.30.0", features = ["v4"] }
 [build-dependencies]
 prost-build = "=0.14.6"
 protox = "=0.10.0"
+
+# The cryptography of TLS. `graviola` needs no C compiler, but supports these two architectures only.
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+rustls-graviola = "=0.4.6"
+
+# Elsewhere it is AWS-LC, which is built from C sources.
+[target.'cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 
 [dev-dependencies]
 # Lets tests pause the clock.
