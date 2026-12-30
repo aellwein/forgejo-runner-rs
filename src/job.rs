@@ -223,7 +223,10 @@ async fn run_with_services(
         env,
         slot,
     } = facts;
-    let containerised = matches!(backend, Backend::Container { .. });
+    let runs_on = match backend {
+        Backend::Host => cache::RunsOn::Host,
+        Backend::Container { .. } => cache::RunsOn::Container,
+    };
     let (environment, root) = match backend {
         Backend::Host => (
             Environment::Host,
@@ -275,7 +278,7 @@ async fn run_with_services(
         .cache
         .as_ref()
         .zip(cache::Scope::of(github))
-        .and_then(|(cache, scope)| cache.lease(scope, containerised));
+        .and_then(|(cache, scope)| cache.lease(scope, runs_on));
     if let Some(lease) = &lease {
         reporter.mask(lease.token());
         env.insert("ACTIONS_CACHE_URL".to_owned(), lease.url().to_owned());

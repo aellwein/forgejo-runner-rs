@@ -26,6 +26,15 @@ use uuid::Uuid;
 
 use self::store::Store;
 
+/// Where jobs run, which says how they reach the cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunsOn {
+    /// As processes on the machine of the runner.
+    Host,
+    /// In containers, which have to go over the network.
+    Container,
+}
+
 /// How the cache is set up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
@@ -96,13 +105,13 @@ impl fmt::Debug for Cache {
 }
 
 impl Cache {
-    /// Opens the entries and serves them. `containers` says whether jobs run in containers,
-    /// which have to reach the server over the network.
+    /// Opens the entries and serves them. `jobs` is [`RunsOn::Container`] if any job may run
+    /// in a container.
     ///
     /// # Errors
     ///
     /// Fails if the directory cannot be used or no port can be listened on.
-    pub async fn start(options: &Options, containers: bool) -> io::Result<Self> {
+    pub async fn start(options: &Options, jobs: RunsOn) -> io::Result<Self> {
         let store = Store::open(&options.directory, options.size)?;
         let shared = Arc::new(Shared {
             store,
@@ -112,7 +121,10 @@ impl Cache {
             Some(host) => (host.clone(), Some(host.clone())),
             None => (
                 Ipv4Addr::LOCALHOST.to_string(),
-                containers.then(outbound_address).flatten(),
+                match jobs {
+                    RunsOn::Host => None,
+                    RunsOn::Container => outbound_address(),
+                },
             ),
         };
         // Only jobs on the host: nothing else needs to reach the server.
@@ -134,8 +146,8 @@ impl Cache {
 
     /// Like [`start`](Self::start), for a runner that goes on without a cache: jobs can do
     /// without one. `None` if it is switched off or cannot be started.
-    pub async fn optional(options: Option<&Options>, containers: bool) -> Option<Self> {
-        Self::start(options?, containers)
+    pub async fn optional(options: Option<&Options>, jobs: RunsOn) -> Option<Self> {
+        Self::start(options?, jobs)
             .await
             .inspect_err(|error| warn!(%error, "there is no cache for jobs"))
             .ok()
@@ -143,11 +155,10 @@ impl Cache {
 
     /// Lets a job use the cache until the lease is dropped. `None` if the job cannot reach it.
     #[must_use]
-    pub fn lease(&self, scope: Scope, containerised: bool) -> Option<Lease> {
-        let host = if containerised {
-            self.container_host.as_ref()?
-        } else {
-            &self.host
+    pub fn lease(&self, scope: Scope, job: RunsOn) -> Option<Lease> {
+        let host = match job {
+            RunsOn::Host => &self.host,
+            RunsOn::Container => self.container_host.as_ref()?,
         };
         let token = Uuid::new_v4().simple().to_string();
         let url = format!("http://{host}:{}/{token}/", self.port);

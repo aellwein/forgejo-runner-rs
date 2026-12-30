@@ -65,12 +65,13 @@ pub(super) fn unpack(archive: &[u8]) -> io::Result<Vec<u8>> {
         .entries()?
         .next()
         .ok_or_else(|| io::Error::other("an empty archive"))??;
+    let largest = u64::try_from(LARGEST_FILE).unwrap_or(u64::MAX);
     let header = entry.header();
-    if header.entry_type() != EntryType::Regular || entry.size() > LARGEST_FILE as u64 {
+    if header.entry_type() != EntryType::Regular || entry.size() > largest {
         return Err(io::Error::other("not a file of at most 1 MiB"));
     }
     let mut content = Vec::new();
-    entry.take(LARGEST_FILE as u64).read_to_end(&mut content)?;
+    entry.take(largest).read_to_end(&mut content)?;
     Ok(content)
 }
 

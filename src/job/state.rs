@@ -20,6 +20,9 @@ use crate::{
     workflow::{Env, Job, Run, Step},
 };
 
+/// The condition of what runs before and after the steps, if its action has none.
+const ALWAYS: Option<&str> = Some("always()");
+
 pub(super) struct State {
     /// Holds secrets, so it must not be logged.
     contexts: Map<String, Value>,
@@ -83,10 +86,7 @@ fn input_variable(name: &str) -> String {
 
 /// The inputs of an action by their names: what the step gives it, and the defaults.
 fn inputs_of(used: &Used, with: &Env, scope: &Scope<'_>) -> Result<Env, ExpressionError> {
-    let mut inputs = Env::new();
-    for (name, value) in with {
-        inputs.insert(name.clone(), scope.interpolate(value)?);
-    }
+    let mut inputs = scope.interpolate_values(with)?;
     for (name, input) in &used.manifest.inputs {
         let variable = input_variable(name);
         if let Some(default) = &input.default
@@ -157,9 +157,7 @@ fn container_code(
         status: scope.status,
         hashes: scope.hashes,
     };
-    for (name, value) in &container.env {
-        env.insert(name.clone(), scope.interpolate(value)?);
-    }
+    env.extend(scope.interpolate_values(&container.env)?);
     let given = |name: &str| inputs.get(name).filter(|value| !value.is_empty());
     let entrypoint = match phase {
         Phase::Pre => container.pre.clone(),
@@ -199,13 +197,6 @@ fn status_of(outcome: Outcome) -> Status {
     }
 }
 
-/// Replaces the expressions in the values of `env`.
-fn interpolate_env(env: &Env, scope: &Scope<'_>) -> Result<Env, ExpressionError> {
-    env.iter()
-        .map(|(name, value)| Ok((name.clone(), scope.interpolate(value)?)))
-        .collect()
-}
-
 impl State {
     /// Starts with `env`, to which the environment of the workflow and then of the job are
     /// added, each seeing the one before.
@@ -229,7 +220,7 @@ impl State {
         for level in [&job.workflow_env, &job.env] {
             let mut env = state.env.clone();
             state.show_env(&env);
-            env.extend(interpolate_env(level, &state.scope(Status::Success))?);
+            env.extend(state.scope(Status::Success).interpolate_values(level)?);
             state.env = env;
         }
         Ok(state)
@@ -281,13 +272,11 @@ impl State {
         // What runs before and after the steps does so unless its action says otherwise.
         let condition = match (phase, runs) {
             (Phase::Main, _) => step.condition.as_deref(),
-            (Phase::Pre, Some(Runs::Node(node))) => node.pre_if.as_deref().or(Some("always()")),
-            (Phase::Post, Some(Runs::Node(node))) => node.post_if.as_deref().or(Some("always()")),
-            (Phase::Pre, Some(Runs::Container(run))) => run.pre_if.as_deref().or(Some("always()")),
-            (Phase::Post, Some(Runs::Container(run))) => {
-                run.post_if.as_deref().or(Some("always()"))
-            }
-            (Phase::Pre | Phase::Post, _) => Some("always()"),
+            (Phase::Pre, Some(Runs::Node(node))) => node.pre_if.as_deref().or(ALWAYS),
+            (Phase::Post, Some(Runs::Node(node))) => node.post_if.as_deref().or(ALWAYS),
+            (Phase::Pre, Some(Runs::Container(run))) => run.pre_if.as_deref().or(ALWAYS),
+            (Phase::Post, Some(Runs::Container(run))) => run.post_if.as_deref().or(ALWAYS),
+            (Phase::Pre | Phase::Post, _) => ALWAYS,
         };
         let nothing = match phase {
             Phase::Main => false,
@@ -306,7 +295,7 @@ impl State {
         // The condition sees the environment of the step.
         let mut env = self.env.clone();
         self.show_env(&env);
-        env.extend(interpolate_env(&step.env, &self.step_scope(status))?);
+        env.extend(self.step_scope(status).interpolate_values(&step.env)?);
         self.show_env(&env);
         let scope = self.step_scope(status);
         if !scope.condition(condition)? {

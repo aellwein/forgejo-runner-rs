@@ -19,7 +19,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::{
     fs::{File, OpenOptions},
@@ -173,7 +173,7 @@ fn find(
     Ok(reply(StatusCode::OK, &found))
 }
 
-async fn read_json<T: for<'a> Deserialize<'a>>(request: Request<Incoming>) -> Result<T, Failure> {
+async fn read_json<T: DeserializeOwned>(request: Request<Incoming>) -> Result<T, Failure> {
     let body = Limited::new(request.into_body(), LONGEST_REQUEST);
     let body = body.collect().await.map_err(bad)?.to_bytes();
     serde_json::from_slice(&body).map_err(bad)
@@ -202,7 +202,7 @@ async fn upload(
         let Ok(data) = frame.map_err(bad)?.into_data() else {
             continue;
         };
-        end = end.saturating_add(data.len() as u64);
+        end = end.saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
         if end > limit {
             return Err(Refusal::TooLarge.into());
         }

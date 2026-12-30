@@ -180,7 +180,7 @@ pub(crate) struct RawStep {
 fn time_limit(minutes: Option<Value>) -> Result<Option<Duration>, WorkflowError> {
     minutes
         .map(|value| {
-            let minutes: u64 = strategy::read(Some(value), 0, "timeout-minutes")?;
+            let minutes: u64 = strategy::parse(value, "timeout-minutes")?;
             Ok(Duration::from_secs(minutes.saturating_mul(60)))
         })
         .transpose()

@@ -11,7 +11,7 @@ use std::{
 };
 
 use forgejo_runner::{
-    cache::Cache,
+    cache::{Cache, RunsOn},
     client::Client,
     config::{self, Config},
     job::Settings,
@@ -132,8 +132,12 @@ pub async fn run_task(
     )
     .unwrap();
     // Without an engine nothing runs in a container, so nothing needs the network.
-    let containers = socket.starts_with("tcp://") || Path::new(socket).exists();
-    let cache = Cache::optional(config.cache.as_ref(), containers).await;
+    let runs_on = if socket.starts_with("tcp://") || Path::new(socket).exists() {
+        RunsOn::Container
+    } else {
+        RunsOn::Host
+    };
+    let cache = Cache::optional(config.cache.as_ref(), runs_on).await;
     let settings = Settings {
         cache,
         server: config.url.clone(),

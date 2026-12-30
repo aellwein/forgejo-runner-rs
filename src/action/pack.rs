@@ -45,7 +45,7 @@ pub(super) fn archive(tree: &Tree<'_>) -> Result<Bytes, ActionError> {
         }
         let path = str::from_utf8(&entry.filepath).map_err(read_error)?;
         let blob = tree.repo().find_blob(entry.oid).map_err(read_error)?;
-        let size = blob.data.len() as u64;
+        let size = u64::try_from(blob.data.len()).unwrap_or(u64::MAX);
         // A link costs its header at least.
         left = left
             .checked_sub(size.max(512))

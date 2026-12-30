@@ -41,6 +41,26 @@ pub(super) enum Token {
     Comma,
 }
 
+/// The tokens of punctuation. One that starts like another comes before the shorter one.
+const PUNCTUATION: [(&str, Token); 16] = [
+    ("||", Token::Operator(Operator::Or)),
+    ("&&", Token::Operator(Operator::And)),
+    ("==", Token::Operator(Operator::Equal)),
+    ("!=", Token::Operator(Operator::NotEqual)),
+    ("<=", Token::Operator(Operator::LessOrEqual)),
+    (">=", Token::Operator(Operator::GreaterOrEqual)),
+    ("<", Token::Operator(Operator::Less)),
+    (">", Token::Operator(Operator::Greater)),
+    ("!", Token::Not),
+    ("(", Token::Open),
+    (")", Token::Close),
+    ("[", Token::OpenIndex),
+    ("]", Token::CloseIndex),
+    (".", Token::Dot),
+    ("*", Token::Star),
+    (",", Token::Comma),
+];
+
 /// Splits `input` up to its end or a closing `}}`. Returns what follows the `}}`, if there is one.
 pub(super) fn tokenize(input: &str) -> Result<(Vec<Token>, Option<&str>), ExpressionError> {
     let mut tokens = Vec::new();
@@ -49,27 +69,9 @@ pub(super) fn tokenize(input: &str) -> Result<(Vec<Token>, Option<&str>), Expres
         if let Some(after) = rest.strip_prefix("}}") {
             return Ok((tokens, Some(after)));
         }
-        let pairs = [
-            ("||", Token::Operator(Operator::Or)),
-            ("&&", Token::Operator(Operator::And)),
-            ("==", Token::Operator(Operator::Equal)),
-            ("!=", Token::Operator(Operator::NotEqual)),
-            ("<=", Token::Operator(Operator::LessOrEqual)),
-            (">=", Token::Operator(Operator::GreaterOrEqual)),
-            ("<", Token::Operator(Operator::Less)),
-            (">", Token::Operator(Operator::Greater)),
-            ("!", Token::Not),
-            ("(", Token::Open),
-            (")", Token::Close),
-            ("[", Token::OpenIndex),
-            ("]", Token::CloseIndex),
-            (".", Token::Dot),
-            ("*", Token::Star),
-            (",", Token::Comma),
-        ];
         let (token, after) = if let Some(quoted) = rest.strip_prefix('\'') {
             string(quoted)?
-        } else if let Some((token, after)) = pairs
+        } else if let Some((token, after)) = PUNCTUATION
             .into_iter()
             .find_map(|(text, token)| Some((token, rest.strip_prefix(text)?)))
         {

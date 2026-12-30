@@ -4,8 +4,6 @@
 
 //! Where a job runs: where its label says, unless the job names a container of its own.
 
-use std::collections::BTreeMap;
-
 use crate::{
     expression::{ExpressionError, Scope},
     label::Backend,
@@ -25,10 +23,7 @@ pub(super) fn choose(
     if image.is_empty() {
         return Ok((label, Env::new()));
     }
-    let mut env = BTreeMap::new();
-    for (name, value) in &container.env {
-        env.insert(name.clone(), scope.interpolate(value)?);
-    }
+    let env = scope.interpolate_values(&container.env)?;
     let platform = match label {
         Backend::Container { platform, .. } => platform,
         Backend::Host => None,

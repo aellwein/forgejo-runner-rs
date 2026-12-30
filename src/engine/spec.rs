@@ -13,6 +13,13 @@ use super::{Health, Port};
 /// Marks the containers that runners started.
 const LABEL: &str = "forgejo-runner-rs";
 
+/// The variables as the engine reads them, as lines of `name=value`.
+pub(super) fn env_lines(env: &BTreeMap<String, String>) -> Vec<String> {
+    env.iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect()
+}
+
 /// What a container shares with others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Share<'a> {
@@ -51,11 +58,7 @@ pub struct Spec<'a> {
 impl Spec<'_> {
     /// As the engine reads it.
     pub(super) fn body(&self) -> Value {
-        let env: Vec<String> = self
-            .env
-            .iter()
-            .map(|(name, value)| format!("{name}={value}"))
-            .collect();
+        let env = env_lines(self.env);
         let mut host = match self.share {
             Share::Volume(path) => json!({ "Mounts": [{ "Type": "volume", "Target": path }] }),
             // Like the jobs on the host, it uses the network of the machine.
@@ -77,8 +80,8 @@ impl Spec<'_> {
         for port in self.ports {
             exposed.insert(port.key(), json!({}));
             bindings.entry(port.key()).or_default().push(json!({
-                "HostIp": port.address.map(|address| address.to_string()).unwrap_or_default(),
-                "HostPort": port.host.map(|host| host.to_string()).unwrap_or_default(),
+                "HostIp": port.address.map_or_default(|address| address.to_string()),
+                "HostPort": port.host.map_or_default(|host| host.to_string()),
             }));
         }
         if !bindings.is_empty() {

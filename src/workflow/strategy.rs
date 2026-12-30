@@ -51,10 +51,14 @@ pub(super) fn read<T: FromStr>(
     or: T,
     what: &str,
 ) -> Result<T, WorkflowError> {
+    value.map_or(Ok(or), |value| parse(value, what))
+}
+
+/// Like [`read`], for a value that is there.
+pub(super) fn parse<T: FromStr>(value: Value, what: &str) -> Result<T, WorkflowError> {
     let text = match value {
-        None => return Ok(or),
-        Some(Value::String(text)) => text,
-        Some(value) => value.to_string(),
+        Value::String(text) => text,
+        value => value.to_string(),
     };
     text.parse()
         .map_err(|_| unsupported(&format!("`{what}: {text}`")))

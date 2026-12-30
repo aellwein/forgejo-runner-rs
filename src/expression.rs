@@ -55,10 +55,10 @@ pub enum Status {
     Skipped,
 }
 
-/// What an expression can see. It holds secrets, so it has no `Debug`.
 /// The results of `hashFiles`, by its patterns.
 pub type Hashes = BTreeMap<Vec<String>, String>;
 
+/// What an expression can see. It holds secrets, so it has no `Debug`.
 pub struct Scope<'a> {
     pub contexts: &'a Map<String, Value>,
     pub status: Status,
@@ -88,6 +88,21 @@ impl Scope<'_> {
         }
         out.push_str(rest);
         Ok(out)
+    }
+
+    /// Replaces the expressions in every value of `values`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if an expression cannot be read or evaluated.
+    pub fn interpolate_values(
+        &self,
+        values: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, String>, ExpressionError> {
+        values
+            .iter()
+            .map(|(name, value)| Ok((name.clone(), self.interpolate(value)?)))
+            .collect()
     }
 
     /// Evaluates the condition of `if`. Without a status function it also asks for `success()`.

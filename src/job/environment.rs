@@ -7,6 +7,7 @@
 
 use std::{
     collections::BTreeMap,
+    env,
     error::Error,
     io::{self, Write},
     iter::successors,
@@ -225,7 +226,7 @@ impl Environment {
     /// The `PATH` of a step that sets none, to which steps add directories.
     pub(super) fn path(&self) -> Option<String> {
         match self {
-            Self::Host => std::env::var("PATH").ok(),
+            Self::Host => env::var("PATH").ok(),
             Self::Container(container) => Some(container.path.clone()),
         }
     }

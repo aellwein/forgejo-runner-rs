@@ -192,8 +192,8 @@ impl<'a> Reporter<'a> {
     }
 
     fn next_line(&self) -> i64 {
-        self.offset
-            .saturating_add_unsigned(self.pending.len() as u64)
+        let pending = u64::try_from(self.pending.len()).unwrap_or(u64::MAX);
+        self.offset.saturating_add_unsigned(pending)
     }
 
     /// Sends new lines and the state of the running task. Tells whether the task is to stop,
@@ -290,9 +290,7 @@ impl<'a> Reporter<'a> {
                 stopped_at: outcome.map(|_| SystemTime::now().into()),
                 steps: self.reported_steps(),
             }),
-            outputs: outcome
-                .map(|_| self.outputs.clone().into_iter().collect())
-                .unwrap_or_default(),
+            outputs: outcome.map_or_default(|_| self.outputs.clone().into_iter().collect()),
         };
         self.client.update_task(&request).await
     }
@@ -352,9 +350,7 @@ impl<'a> Reporter<'a> {
             .ok_or_else(|| ReportError::Ack {
                 ack,
                 first: self.offset,
-                last: self
-                    .offset
-                    .saturating_add_unsigned(self.pending.len() as u64),
+                last: self.next_line(),
             })?;
         self.pending.drain(..taken);
         self.offset = ack;

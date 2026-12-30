@@ -41,10 +41,7 @@ fn convert_struct(object: &prost_types::Struct) -> Map<String, Value> {
 /// The `github` context of the task, without what only the runner knows.
 #[must_use]
 pub fn github(task: &Task) -> Map<String, Value> {
-    task.context
-        .as_ref()
-        .map(convert_struct)
-        .unwrap_or_default()
+    task.context.as_ref().map_or_default(convert_struct)
 }
 
 /// Every token of the context, and every secret.
@@ -106,8 +103,7 @@ pub fn of_task(task: &Task, github: &Map<String, Value>) -> Map<String, Value> {
         .cloned()
         .unwrap_or_else(|| Value::Object(Map::new()));
     let arch = runner_arch(ARCH);
-    let mut contexts = Map::new();
-    for (name, value) in [
+    [
         ("github", Value::Object(github.clone())),
         ("forgejo", Value::Object(github.clone())),
         ("secrets", Value::Object(secrets)),
@@ -115,10 +111,10 @@ pub fn of_task(task: &Task, github: &Map<String, Value>) -> Map<String, Value> {
         ("needs", Value::Object(needs)),
         ("inputs", inputs),
         ("runner", json!({ "os": "Linux", "arch": arch })),
-    ] {
-        contexts.insert(name.to_owned(), value);
-    }
-    contexts
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect()
 }
 
 /// The variables that every step starts with.
@@ -169,8 +165,7 @@ pub fn service_env(github: &Map<String, Value>, server: &ServerUrl) -> Env {
     };
     let server = server.join("");
     let server = server.trim_end_matches('/');
-    let mut env = Env::new();
-    for (name, value) in [
+    [
         ("ACTIONS_RESULTS_URL", Some(server.to_owned())),
         (
             "ACTIONS_RUNTIME_URL",
@@ -192,12 +187,10 @@ pub fn service_env(github: &Map<String, Value>, server: &ServerUrl) -> Env {
             "FORGEJO_ACTIONS_RUNNER_VERSION",
             Some(env!("CARGO_PKG_VERSION").to_owned()),
         ),
-    ] {
-        if let Some(value) = value {
-            env.insert(name.to_owned(), value);
-        }
-    }
-    env
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name.to_owned(), value?)))
+    .collect()
 }
 
 #[cfg(test)]
