@@ -20,13 +20,40 @@ const BINARY: &str = env!("CARGO_BIN_EXE_forgejo-runner");
 const FETCH: &str = "/api/actions/runner.v1.RunnerService/FetchTask";
 
 #[test]
+fn tells_its_version_and_ends() {
+    let output = Command::new(BINARY).arg("--version").output().unwrap();
+
+    assert!(output.status.success());
+    let told = String::from_utf8(output.stdout).unwrap();
+    let start = format!("forgejo-runner {} (", env!("CARGO_PKG_VERSION"));
+    assert!(told.starts_with(&start), "{told}");
+}
+
+#[test]
+fn refuses_an_argument_it_does_not_know() {
+    let output = Command::new(BINARY).arg("daemon").output().unwrap();
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown argument \"daemon\""));
+}
+
+#[test]
 fn says_what_is_missing() {
     let output = Command::new(BINARY)
         .env_remove(config::URL)
+        .env_remove("RUST_LOG")
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("FORGEJO_INSTANCE_URL is not set"));
+    let log = String::from_utf8_lossy(&output.stderr);
+    // The version comes first, even where the runner cannot start.
+    assert!(
+        log.lines()
+            .next()
+            .is_some_and(|line| line.contains("forgejo-runner-rs starts")),
+        "{log}"
+    );
+    assert!(log.contains("FORGEJO_INSTANCE_URL is not set"));
 }
 
 /// As the first process the binary runs itself once more, see `init`. It takes a namespace of its
