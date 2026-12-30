@@ -80,8 +80,8 @@ fn reports_the_end_of_the_runner_as_the_first_process() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("FORGEJO_INSTANCE_URL is not set"));
 }
 
-#[tokio::test]
-async fn declares_polls_and_stops_on_sigterm() {
+/// Runs the binary with `labels` until it asks for a task, ends it, and returns what it logged.
+async fn polls_and_stops_on_sigterm(labels: &str) -> String {
     let server = MockServer::start().await;
     for (at, body) in [
         (
@@ -100,7 +100,7 @@ async fn declares_polls_and_stops_on_sigterm() {
         .env(config::URL, server.uri())
         .env(config::UUID, "c9e50be9-a7c3-4aee-ba35-624c4ff8c519")
         .env(config::TOKEN, "not-a-real-token")
-        .env(config::LABELS, "docker")
+        .env(config::LABELS, labels)
         // A missing engine is worth a warning, and no reason to stop. So is one without TLS.
         .env(config::ENGINE, "tcp://127.0.0.1:1")
         .env_remove(config::TOKEN_FILE)
@@ -129,10 +129,27 @@ async fn declares_polls_and_stops_on_sigterm() {
     started.unwrap();
     assert!(signalled.success());
     assert!(status.success(), "{status}");
+    logged.into_owned()
+}
+
+#[tokio::test]
+async fn declares_polls_and_stops_on_sigterm() {
+    let logged = polls_and_stops_on_sigterm("docker").await;
+
     for warning in [
         "the container engine is not there",
         "the container engine is reached without TLS",
     ] {
         assert!(logged.contains(warning), "{logged}");
     }
+}
+
+#[tokio::test]
+async fn does_not_ask_for_an_engine_for_jobs_on_the_host() {
+    let logged = polls_and_stops_on_sigterm("host:host").await;
+
+    assert!(
+        !logged.contains("the container engine is not there"),
+        "{logged}"
+    );
 }
