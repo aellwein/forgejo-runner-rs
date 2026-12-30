@@ -128,6 +128,9 @@ Kubernetes, run it as a native sidecar, which stops after the runner.
 - **Expressions** in `run`, `env`, `working-directory`, `runs-on`, `if` and job `outputs`, with the
   contexts `github` (or `forgejo`), `env`, `secrets`, `vars`, `needs`, `inputs`, `steps`, `job` and
   `runner`.
+- **Expressions for a setting:** `timeout-minutes` of a job or step, and the `env` of a job or step as a whole,
+  such as `env: ${{ fromJSON(needs.setup.outputs.env) }}`. `continue-on-error` takes one in composite actions
+  only: Forgejo refuses it in a workflow.
 - **Functions:** `contains`, `startsWith`, `endsWith`, `format`, `join`, `toJSON`, `fromJSON`, `hashFiles`,
   `case`, `success`, `failure`, `always` and `cancelled`. As on GitHub, `case` gives the value it chose as it is,
   not as text like Forgejo Runner does, so that a `false` stays false.
@@ -292,7 +295,7 @@ environment of the runner process. Run only workflows you trust, in a container 
 Workflow syntax:
 
 - [ ] Shells other than `bash` and `sh`
-- [ ] Expressions in `continue-on-error`, `timeout-minutes` and as a whole `env`
+- [x] Expressions in `continue-on-error`, `timeout-minutes` and as a whole `env`
 - [x] The `case` function
 - [ ] `volumes`, `credentials`, `ports` and `options` of containers
 

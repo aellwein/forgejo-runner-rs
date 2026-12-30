@@ -10,6 +10,8 @@ runner: its configuration, and what it does with a workflow. The library in the 
 - `FORGEJO_RUNNER_ENV_<NAME>` gives every job the variable `<NAME>`.
 - The `case` function in expressions. It keeps the type of the value it chooses, as GitHub does; Forgejo Runner
   turns it into text.
+- Expressions in `timeout-minutes`, and for the `env` of a job or step as a whole.
+- Expressions in `continue-on-error` of the steps of composite actions. Forgejo refuses them in a workflow.
 
 ## 1.2.0 - 2026-12-30
 

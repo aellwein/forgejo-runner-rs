@@ -113,22 +113,28 @@ pub async fn run(
         }
     };
 
-    // Starting a container and fetching actions are part of the job, so the time limit covers
-    // them.
-    let timeout = job
-        .timeout
-        .unwrap_or(settings.timeout)
-        .min(settings.timeout);
-    let limits = Limits {
-        deadline: Instant::now() + timeout,
-        report_interval: settings.report_interval,
-    };
     // Names the containers of the job, of which a runner that was killed may have left some.
     let name = format!("forgejo-runner-rs-{}-task-{}", settings.runner, task.id);
     let scope = Scope {
         contexts: &contexts,
         status: Status::Success,
         hashes: None,
+    };
+    // Starting a container and fetching actions are part of the job, so the time limit covers
+    // them.
+    let limit = job.timeout.as_ref().map(|limit| limit.limit(&scope));
+    let timeout = match limit.transpose() {
+        Ok(limit) => limit
+            .flatten()
+            .map_or(settings.timeout, |limit| limit.min(settings.timeout)),
+        Err(problem) => {
+            reporter.log(format!("Cannot run this job: {problem}."));
+            return Outcome::Failure;
+        }
+    };
+    let limits = Limits {
+        deadline: Instant::now() + timeout,
+        report_interval: settings.report_interval,
     };
     let (backend, container_env) = match container::choose(job.container.as_ref(), backend, &scope)
     {

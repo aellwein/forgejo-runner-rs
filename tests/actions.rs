@@ -710,6 +710,47 @@ async fn continues_after_a_composite_action_whose_programs_around_the_steps_fail
 }
 
 #[tokio::test]
+async fn evaluates_whether_to_continue_in_composite_actions() {
+    let forge = Forge::start("deferred", false, Duration::ZERO).await;
+    forge.repository(
+        "tools/maybe",
+        &[(
+            "action.yml",
+            r#"
+inputs: { soft: {}, broken: {} }
+runs:
+  using: composite
+  steps:
+    - { id: a, run: exit 1, continue-on-error: "${{ inputs.soft == 'yes' }}" }
+    - run: echo "${{ steps.a.conclusion }}"
+    - { if: inputs.broken == 'yes', run: exit 1, continue-on-error: '${{ nothing }}' }
+"#,
+        )],
+    );
+
+    let report = forge
+        .run(
+            "deferred",
+            r"    runs-on: test
+    steps:
+      - { uses: tools/maybe@v1, with: { soft: yes } }
+      - { uses: tools/maybe@v1, with: { soft: yes, broken: yes } }
+",
+            NO_ENGINE,
+        )
+        .await;
+
+    assert_eq!(
+        report.steps(),
+        [TaskResult::Success, TaskResult::Failure],
+        "{:?}",
+        report.lines
+    );
+    assert!(report.log_of(0).iter().any(|line| line == "success"));
+    assert_logged(&report, "Cannot evaluate `continue-on-error`");
+}
+
+#[tokio::test]
 async fn limits_the_time_of_a_composite_action_as_a_whole() {
     let forge = Forge::start("limit", false, Duration::ZERO).await;
     forge.repository(
