@@ -129,7 +129,8 @@ Kubernetes, run it as a native sidecar, which stops after the runner.
   contexts `github` (or `forgejo`), `env`, `secrets`, `vars`, `needs`, `inputs`, `steps`, `job` and
   `runner`.
 - **Functions:** `contains`, `startsWith`, `endsWith`, `format`, `join`, `toJSON`, `fromJSON`, `hashFiles`,
-  `success`, `failure`, `always` and `cancelled`.
+  `case`, `success`, `failure`, `always` and `cancelled`. As on GitHub, `case` gives the value it chose as it is,
+  not as text like Forgejo Runner does, so that a `false` stays false.
 - **Files:** `GITHUB_OUTPUT`, `GITHUB_ENV`, `GITHUB_PATH` and `GITHUB_STATE`, also under `FORGEJO_` names.
 - **Commands:** `::add-mask::`, `::save-state::`, `::stop-commands::` and those that Forgejo shows itself, such as
   `::error::` and `::group::`. As in Forgejo Runner, `set-output`, `set-env` and `add-path` are ignored.
@@ -292,7 +293,7 @@ Workflow syntax:
 
 - [ ] Shells other than `bash` and `sh`
 - [ ] Expressions in `continue-on-error`, `timeout-minutes` and as a whole `env`
-- [ ] The `case` function
+- [x] The `case` function
 - [ ] `volumes`, `credentials`, `ports` and `options` of containers
 
 Runner:
