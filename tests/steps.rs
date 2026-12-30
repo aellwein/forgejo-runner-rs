@@ -258,6 +258,40 @@ async fn keeps_background_processes_until_the_job_ends() {
 }
 
 #[tokio::test]
+async fn runs_scripts_with_other_shells() {
+    let report = run(
+        "other-shells",
+        r#"    runs-on: test
+    defaults: { run: { shell: node } }
+    steps:
+      - run: console.log(['from', 'node'].join(' '))
+      - shell: env MARK=custom sh {0}
+        run: echo "$MARK"
+      - shell: sh -c 'cat "$1"' sh {0}
+        run: printed as it is
+      - shell: missing-shell {0}
+        run: x
+"#,
+    )
+    .await;
+
+    assert_eq!(report.log_of(0), ["from node"]);
+    assert_eq!(report.log_of(1), ["custom"]);
+    assert_eq!(report.log_of(2), ["printed as it is"]);
+    assert_eq!(
+        report.steps(),
+        [
+            TaskResult::Success,
+            TaskResult::Success,
+            TaskResult::Success,
+            TaskResult::Failure
+        ],
+        "{:?}",
+        report.lines
+    );
+}
+
+#[tokio::test]
 async fn honours_the_shell_and_the_working_directory() {
     let report = run(
         "shells",

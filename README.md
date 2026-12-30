@@ -125,6 +125,9 @@ Kubernetes, run it as a native sidecar, which stops after the runner.
 ## What a workflow can use
 
 - **Steps** with `run`, and `uses` for [JavaScript actions](#actions).
+- **Shells:** `bash`, `sh`, `pwsh`, `powershell`, `python` and `node`, run as GitHub runs them, or a command of
+  your own with `{0}` for the script, such as `perl {0}`. Without a `shell` it is `bash`, or `sh` where there is
+  none. The program has to be where the step runs. `cmd` is not supported, and `shell` takes no expression.
 - **Expressions** in `run`, `env`, `working-directory`, `runs-on`, `if` and job `outputs`, with the
   contexts `github` (or `forgejo`), `env`, `secrets`, `vars`, `needs`, `inputs`, `steps`, `job` and
   `runner`.
@@ -294,7 +297,7 @@ environment of the runner process. Run only workflows you trust, in a container 
 
 Workflow syntax:
 
-- [ ] Shells other than `bash` and `sh`
+- [x] Shells other than `bash` and `sh`
 - [x] Expressions in `continue-on-error`, `timeout-minutes` and as a whole `env`
 - [x] The `case` function
 - [ ] `volumes`, `credentials`, `ports` and `options` of containers

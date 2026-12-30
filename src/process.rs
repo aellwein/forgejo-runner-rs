@@ -37,7 +37,7 @@ const INHERITED: [&str; 8] = [
 #[derive(Debug, Clone, Copy)]
 pub enum Program<'a> {
     /// The script in `file`.
-    Script { shell: Shell, file: &'a Path },
+    Script { shell: &'a Shell, file: &'a Path },
     /// The JavaScript in `file`, with the `node` on the `PATH` of the step.
     Node { file: &'a Path },
 }
@@ -61,14 +61,23 @@ impl Process {
         directory: &Path,
         env: &Env,
     ) -> io::Result<(Self, mpsc::Receiver<String>)> {
-        let (mut command, file) = match program {
-            Program::Script { shell, file } => (interpreter(shell), file),
-            Program::Node { file } => (Command::new("node"), file),
+        let mut command = match program {
+            Program::Script { shell, file } => {
+                let mut words = shell.command(file, on_path("bash")).into_iter();
+                // Without a program, which no shell is, starting it fails.
+                let mut command = Command::new(words.next().unwrap_or_default());
+                command.args(words);
+                command
+            }
+            Program::Node { file } => {
+                let mut command = Command::new("node");
+                command.arg(file);
+                command
+            }
         };
         // One pipe for both streams keeps their lines in order.
         let (reader, writer) = io::pipe()?;
         command
-            .arg(file)
             .current_dir(directory)
             .env_clear()
             .envs(
@@ -131,24 +140,6 @@ impl Drop for Process {
     fn drop(&mut self) {
         self.signal(Signal::KILL);
     }
-}
-
-fn interpreter(shell: Shell) -> Command {
-    match shell {
-        Shell::Default if on_path("bash") => bash(),
-        Shell::Default | Shell::Sh => {
-            let mut command = Command::new("sh");
-            command.arg("-e");
-            command
-        }
-        Shell::Bash => bash(),
-    }
-}
-
-fn bash() -> Command {
-    let mut command = Command::new("bash");
-    command.args(["--noprofile", "--norc", "-e", "-o", "pipefail"]);
-    command
 }
 
 fn on_path(program: &str) -> bool {

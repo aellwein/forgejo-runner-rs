@@ -315,7 +315,7 @@ impl State {
                 env.extend(input_variables(&self.inputs));
                 Work::Program(Code::Script {
                     text: scope.interpolate(text)?,
-                    shell: *shell,
+                    shell: shell.clone(),
                     working_directory: working_directory
                         .as_deref()
                         .map(|directory| scope.interpolate(directory))
