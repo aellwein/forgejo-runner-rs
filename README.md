@@ -3,6 +3,7 @@
 [![Crates.io](https://img.shields.io/crates/v/forgejo-runner.svg)](https://crates.io/crates/forgejo-runner)
 [![CI](https://github.com/aellwein/forgejo-runner-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/aellwein/forgejo-runner-rs/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/aellwein/forgejo-runner-rs/graph/badge.svg?token=2BTkJYWTFO)](https://codecov.io/gh/aellwein/forgejo-runner-rs)
+[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/forgejo-runner-rs)](https://artifacthub.io/packages/helm/forgejo-runner-rs/forgejo-runner-rs)
 [![License](https://img.shields.io/crates/l/forgejo-runner.svg)](https://github.com/aellwein/forgejo-runner-rs/blob/main/LICENSE)
 
 A [Forgejo Actions](https://forgejo.org/docs/latest/user/actions/) runner written in Rust, rewritten
