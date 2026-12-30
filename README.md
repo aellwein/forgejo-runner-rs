@@ -17,7 +17,8 @@ the [roadmap](#roadmap). A job that needs them fails and says why.
 
 ## Scope
 
-- Linux on arm64 and amd64, as a small static binary.
+- Linux on amd64, arm64, arm/v7, ppc64le, riscv64 and s390x, as a small binary. It is static, except on s390x,
+  where it needs glibc.
 - TLS uses [`rustls-graviola`](https://docs.rs/rustls-graviola) on `amd64` and `arm64`, so that no C crypto
   library is built there. Graviola needs AES and SHA-2 instructions on `arm64` (a Raspberry Pi 4 lacks
   them), and a CPU from about 2014 on `amd64`. Other architectures use
@@ -47,8 +48,8 @@ The crate also holds a library, which is the inside of the program and changes w
 
 ## Container image
 
-Each release publishes `ghcr.io/aellwein/forgejo-runner-rs` for amd64 and arm64. It holds the binary
-and CA certificates, without a shell or `node`: it runs jobs in containers, given the engine socket, as
+Each release publishes `ghcr.io/aellwein/forgejo-runner-rs` for amd64, arm64, arm/v7, ppc64le, riscv64 and
+s390x. It holds the binary and CA certificates, without a shell or `node`: it runs jobs in containers, given the engine socket, as
 user 65532. For `host` labels, copy the binary into an image of your own:
 
 ```dockerfile
@@ -290,14 +291,6 @@ Runner:
 - [ ] Several Forgejo connections
 - [ ] An external cache server
 - [ ] Instances with certificates that cannot be verified
-
-Platforms, besides amd64 and arm64. TLS uses `aws-lc-rs` for them, as `rustls-graviola` supports amd64 and
-arm64 only. Builds and releases for them are still to be done:
-
-- [ ] `linux/arm/v7`
-- [ ] `linux/ppc64le`
-- [ ] `linux/riscv64`
-- [ ] `linux/s390x`
 
 Releases:
 

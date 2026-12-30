@@ -203,9 +203,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Each architecture is built on a runner of its own kind, so nothing is cross-compiled or emulated.
-  # The images are pushed by digest only; the manifest job combines them into one tag. Nothing is
-  # cached, so that a release holds only what was built for it.
+  # amd64 and arm64 are built on a runner of their own kind, the others are cross-compiled. Nothing
+  # is emulated. The images are pushed by digest only; the manifest job combines them into one tag.
+  # Nothing is cached, so that a release holds only what was built for it.
   image:
     name: image (${{ matrix.arch }})
     needs: [check_tag, package]
@@ -219,12 +219,34 @@ jobs:
           - arch: arm64
             runner: ubuntu-26.04-arm
             target: aarch64-unknown-linux-musl
+          - arch: armv7
+            platform: linux/arm/v7
+            runner: ubuntu-26.04
+            target: armv7-unknown-linux-musleabihf
+            cross: true
+          - arch: ppc64le
+            runner: ubuntu-26.04
+            target: powerpc64le-unknown-linux-musl
+            cross: true
+          - arch: riscv64
+            runner: ubuntu-26.04
+            target: riscv64gc-unknown-linux-musl
+            cross: true
+          # Rust ships no standard library for musl on s390x, so this one uses glibc. The older Ubuntu has
+          # a glibc that is not newer than the one of the image.
+          - arch: s390x
+            runner: ubuntu-24.04
+            target: s390x-unknown-linux-gnu
+            libc: glibc
+            cross: true
     permissions:
       contents: read
       packages: write
     env:
       ARCH: ${{ matrix.arch }}
       TARGET: ${{ matrix.target }}
+      # The cross toolchain links riscv64 dynamically unless told otherwise.
+      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -235,6 +257,12 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add "$TARGET"
+
+      - name: Install the cross toolchain
+        if: ${{ matrix.cross }}
+        uses: taiki-e/setup-cross-toolchain-action@be8cad6b026df20e8391bf21ae06f34a569cf34a # v1.46.1
+        with:
+          target: ${{ matrix.target }}
 
       - name: Build
         run: |
@@ -258,7 +286,8 @@ jobs:
         with:
           context: dist
           file: Dockerfile
-          platforms: linux/${{ matrix.arch }}
+          platforms: ${{ matrix.platform || format('linux/{0}', matrix.arch) }}
+          build-args: LIBC=${{ matrix.libc || 'musl' }}
           provenance: false
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
 

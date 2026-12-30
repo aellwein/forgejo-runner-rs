@@ -59,6 +59,18 @@ pub fn secrets_of<'a>(
     task.secrets.values().map(String::as_str).chain(tokens)
 }
 
+/// The architecture as `runner.arch` names it, from the name that Rust has for it.
+fn runner_arch(arch: &str) -> &'static str {
+    match arch {
+        "x86" => "X86",
+        "x86_64" => "X64",
+        "arm" => "ARM",
+        "aarch64" => "ARM64",
+        // GitHub has no name for the others.
+        _ => "undefined",
+    }
+}
+
 /// The contexts that do not change during the job.
 #[must_use]
 pub fn of_task(task: &Task, github: &Map<String, Value>) -> Map<String, Value> {
@@ -93,11 +105,7 @@ pub fn of_task(task: &Task, github: &Map<String, Value>) -> Map<String, Value> {
         .and_then(|event| event.get("inputs"))
         .cloned()
         .unwrap_or_else(|| Value::Object(Map::new()));
-    let arch = match ARCH {
-        "x86_64" => "X64",
-        "aarch64" => "ARM64",
-        other => other,
-    };
+    let arch = runner_arch(ARCH);
     let mut contexts = Map::new();
     for (name, value) in [
         ("github", Value::Object(github.clone())),
@@ -212,6 +220,12 @@ mod tests {
                 .map(|(name, kind)| (name.to_owned(), value(kind)))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn architectures_have_the_names_of_github() {
+        let names = ["x86", "x86_64", "arm", "aarch64", "riscv64"].map(runner_arch);
+        assert_eq!(names, ["X86", "X64", "ARM", "ARM64", "undefined"]);
     }
 
     #[test]

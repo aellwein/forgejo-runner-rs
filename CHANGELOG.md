@@ -3,6 +3,18 @@
 This file lists what changes between releases. The versions follow [SemVer](https://semver.org/) for the
 runner: its configuration, and what it does with a workflow. The library in the crate is not covered.
 
+## Unreleased
+
+### Added
+
+- Images for `linux/arm/v7`, `linux/ppc64le`, `linux/riscv64` and `linux/s390x`. They are cross-compiled, and
+  tested in emulation only. The binary for `s390x` needs glibc.
+
+### Changed
+
+- `runner.arch` and `RUNNER_ARCH` are `ARM` on 32-bit ARM, and `undefined` on other architectures than x86 and
+  ARM, as with the Go runner.
+
 ## 1.1.0 - 2026-12-30
 
 ### Added
