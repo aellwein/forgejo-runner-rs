@@ -15,15 +15,16 @@ use tokio::{
 use tracing::warn;
 
 use crate::{
-    engine::{Check, Command, Engine, EngineError, Health, NetworkOf, Port, Share, Spec},
+    engine::{Check, Command, Engine, EngineError, NetworkOf, Port, Share, Spec},
     expression::{ExpressionError, Scope},
+    volumes::AllowedVolumes,
     workflow::{Env, Service},
 };
 
 use super::{
     describe,
     environment::{Container, wait_for},
-    options,
+    extras::{self, Granted},
 };
 
 /// How often it is asked whether a service is ready.
@@ -40,7 +41,7 @@ struct Wanted {
     env: Env,
     ports: Vec<Port>,
     command: Vec<String>,
-    health: Option<Health>,
+    granted: Granted,
 }
 
 /// The services of a job.
@@ -51,7 +52,11 @@ pub(super) struct Services {
     wanted: Vec<Wanted>,
 }
 
-fn wanted(service: &Service, scope: &Scope<'_>) -> Result<Option<Wanted>, String> {
+fn wanted(
+    service: &Service,
+    scope: &Scope<'_>,
+    allowed: &AllowedVolumes,
+) -> Result<Option<Wanted>, String> {
     let text = |text: &str| {
         scope
             .interpolate(text)
@@ -71,14 +76,14 @@ fn wanted(service: &Service, scope: &Scope<'_>) -> Result<Option<Wanted>, String
     }
     let command = service.command.iter().map(|word| text(word));
     let command = command.collect::<Result<_, _>>();
-    let health = options::health(&text(&service.options)?).map_err(|error| error.to_string())?;
+    let granted = extras::grant(&service.access, scope, allowed)?;
     Ok(Some(Wanted {
         id: service.id.clone(),
         image,
         env,
         ports,
         command: command?,
-        health,
+        granted,
     }))
 }
 
@@ -89,16 +94,24 @@ impl Services {
         name: &str,
         services: &[Service],
         scope: &Scope<'_>,
+        allowed: &AllowedVolumes,
     ) -> Result<Self, String> {
         let wanted = services
             .iter()
-            .filter_map(|service| wanted(service, scope).transpose())
+            .filter_map(|service| wanted(service, scope, allowed).transpose())
             .collect::<Result<_, _>>()?;
         Ok(Self {
             engine,
             network: name.to_owned(),
             wanted,
         })
+    }
+
+    /// What the log of the job says about what they ask for and do not get.
+    pub(super) fn notes(&self) -> impl Iterator<Item = &String> {
+        self.wanted
+            .iter()
+            .flat_map(|service| &service.granted.notes)
     }
 
     /// The network that the container of the job joins to reach them.
@@ -151,7 +164,8 @@ impl Services {
     }
 
     async fn run(&self, service: &Wanted, said: &mpsc::Sender<String>) -> Result<(), EngineError> {
-        Container::image(&self.engine, &service.image, None, Some(said)).await?;
+        let credentials = service.granted.credentials.as_ref();
+        Container::image(&self.engine, &service.image, None, credentials, Some(said)).await?;
         let name = self.container(service);
         let spec = Spec {
             image: &service.image,
@@ -165,7 +179,8 @@ impl Services {
                 alias: Some(&service.id),
             }),
             ports: &service.ports,
-            health: service.health.as_ref(),
+            health: service.granted.health.as_ref(),
+            extras: Some(&service.granted.extras),
         };
         let id = self.engine.create(&name, &spec, None).await?;
         self.engine.start(&id).await

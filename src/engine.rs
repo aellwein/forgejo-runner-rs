@@ -8,6 +8,7 @@
 mod address;
 mod archive;
 mod build;
+mod credentials;
 mod health;
 mod http;
 mod inspect;
@@ -20,7 +21,7 @@ mod tls;
 use std::{collections::BTreeMap, io, path::Path, time::Duration};
 
 use bytes::Bytes;
-use hyper::{Method, Response, StatusCode, body::Incoming};
+use hyper::{Method, Response, StatusCode, body::Incoming, header::HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -30,10 +31,11 @@ use url::form_urlencoded;
 pub use self::{
     address::{Address, AddressError},
     build::{Build, Building},
+    credentials::Credentials,
     health::{Check, Health},
     inspect::State,
     port::{Port, PortError, Protocol},
-    spec::{NetworkOf, Share, Spec},
+    spec::{Extras, NetworkOf, Share, Spec},
     tls::{Tls, TlsError},
 };
 
@@ -198,6 +200,17 @@ impl Engine {
         path: &str,
         body: Option<(&str, Bytes)>,
     ) -> Result<Response<Incoming>, EngineError> {
+        self.send_as(method, path, body, None).await
+    }
+
+    /// As [`send`](Self::send), with `auth` for the registry that the engine asks.
+    async fn send_as(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<(&str, Bytes)>,
+        auth: Option<&HeaderValue>,
+    ) -> Result<Response<Incoming>, EngineError> {
         // Boxed, as a TLS stream is large, and this is deep within the futures of a job.
         Box::pin(http::send(
             &self.address,
@@ -205,6 +218,7 @@ impl Engine {
             method,
             path,
             body,
+            auth,
         ))
         .await
     }
@@ -274,6 +288,7 @@ impl Engine {
         &self,
         image: &str,
         platform: Option<&str>,
+        credentials: Option<&Credentials>,
         said: Option<&mpsc::Sender<String>>,
     ) -> Result<(), EngineError> {
         let (name, tag) = split_reference(image);
@@ -282,7 +297,10 @@ impl Engine {
             pairs.push(("platform", platform));
         }
         let path = format!("/images/create?{}", query(&pairs));
-        let answer = self.send(Method::POST, &path, None).await?;
+        let auth = credentials.map(Credentials::header).transpose()?;
+        let answer = self
+            .send_as(Method::POST, &path, None, auth.as_ref())
+            .await?;
         output::each_line(answer, said, pulled).await
     }
 

@@ -26,4 +26,5 @@ pub mod process;
 pub mod proto;
 pub mod report;
 pub mod tls;
+pub mod volumes;
 pub mod workflow;

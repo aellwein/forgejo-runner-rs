@@ -20,18 +20,18 @@ use thiserror::Error;
 
 use crate::action::Uses;
 
-pub use self::{
-    container::JobContainer,
-    deferred::{Deferred, Variables},
-    service::Service,
-    shell::Shell,
-    strategy::Strategy,
-};
 use self::{
     container::RawContainer,
     deferred::{flag, time_limit},
     service::RawService,
     strategy::RawStrategy,
+};
+pub use self::{
+    container::{Access, JobContainer},
+    deferred::{Deferred, Variables},
+    service::Service,
+    shell::Shell,
+    strategy::Strategy,
 };
 
 pub type Env = BTreeMap<String, String>;
@@ -478,7 +478,7 @@ jobs: { test: { runs-on: a, steps: [{ run: x }] } }",
     #[test]
     fn refuses_what_it_would_get_wrong() {
         for job in [
-            "    runs-on: a\n    container: { image: b, volumes: [c] }\n    steps: [{ run: x }]",
+            "    runs-on: a\n    container: { image: b, entrypoint: c }\n    steps: [{ run: x }]",
             "    runs-on: a\n    strategy: { matrix: { os: [a, b] } }\n    steps: [{ run: x }]",
             "    runs-on: a\n    steps: [{ uses: ../local }]",
             "    runs-on: a\n    steps: [{ uses: a/b@v1, run: x }]",

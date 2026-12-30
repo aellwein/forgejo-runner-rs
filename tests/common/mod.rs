@@ -121,6 +121,7 @@ pub async fn run_task(
             config::CACHE_DIR => work_dir.join("cache").display().to_string(),
             config::LABELS => format!("test:host,boxed:docker://{boxed}"),
             config::ENGINE => socket.to_owned(),
+            config::VALID_VOLUMES => "runner-test-*".to_owned(),
             _ => return None,
         })
     })
@@ -145,6 +146,7 @@ pub async fn run_task(
         work_dir: work_dir.clone(),
         timeout,
         job_env: config.job_env.clone(),
+        valid_volumes: config.valid_volumes.clone(),
         report_interval: Duration::from_millis(50),
         engine: config.engine.clone(),
         // Tests that run at the same time, or again, must not meet.

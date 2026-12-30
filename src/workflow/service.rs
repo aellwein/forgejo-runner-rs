@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, de::IgnoredAny};
 
-use super::{Env, WorkflowError, refuse_keys};
+use super::{Access, Env, WorkflowError, refuse_keys};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Service {
@@ -20,8 +20,7 @@ pub struct Service {
     pub env: Env,
     pub ports: Vec<String>,
     pub command: Vec<String>,
-    /// Options as of `docker create`.
-    pub options: String,
+    pub access: Access,
 }
 
 #[derive(Deserialize)]
@@ -35,7 +34,11 @@ pub(super) struct RawService {
     #[serde(default)]
     cmd: Vec<String>,
     #[serde(default)]
+    volumes: Vec<String>,
+    #[serde(default)]
     options: String,
+    #[serde(default)]
+    credentials: Option<Env>,
     #[serde(flatten)]
     other: BTreeMap<String, IgnoredAny>,
 }
@@ -62,7 +65,11 @@ impl RawService {
             env: self.env,
             ports: self.ports,
             command: self.cmd,
-            options: self.options,
+            access: Access {
+                volumes: self.volumes,
+                options: self.options,
+                credentials: self.credentials,
+            },
         })
     }
 }
@@ -91,8 +98,7 @@ mod tests {
     #[test]
     fn refuses_what_it_would_ignore() {
         for (id, service) in [
-            ("db", "{ image: x, volumes: ['/a:/b'] }"),
-            ("db", "{ image: x, credentials: {} }"),
+            ("db", "{ image: x, entrypoint: y }"),
             ("a b", "{ image: x }"),
             ("", "{ image: x }"),
         ] {

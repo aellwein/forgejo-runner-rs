@@ -52,7 +52,7 @@ async fn engine() -> Option<String> {
     let socket = env::var("FORGEJO_RUNNER_TEST_ENGINE").ok()?;
     let engine = Engine::new(socket.parse().unwrap());
     if engine.image(IMAGE).await.unwrap().is_none() {
-        engine.pull(IMAGE, None, None).await.unwrap();
+        engine.pull(IMAGE, None, None, None).await.unwrap();
     }
     Some(socket)
 }
@@ -159,8 +159,23 @@ async fn refuses_services_it_cannot_start() {
     for (name, service, reason) in [
         (
             "service-option",
-            "{ image: a, options: --privileged }",
-            "the option \"--privileged\" of a service is not supported yet",
+            "{ image: a, options: --cpus many }",
+            "the option \"--cpus\" needs another value",
+        ),
+        (
+            "service-login",
+            "{ image: a, credentials: { username: u } }",
+            "`credentials` take a `username` and a `password`",
+        ),
+        (
+            "service-login-empty",
+            "{ image: a, credentials: { username: u, password: '' } }",
+            "the password of the `credentials` is empty",
+        ),
+        (
+            "service-login-expression",
+            "{ image: a, credentials: { username: '${{ jobs.a }}', password: p } }",
+            "cannot evaluate the username of the `credentials`",
         ),
         (
             "service-port",

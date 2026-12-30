@@ -41,7 +41,7 @@ async fn start(
     place: &Place,
     said: &mpsc::Sender<String>,
 ) -> Result<Running, EngineError> {
-    Container::image(engine, image, None, Some(said)).await?;
+    Container::image(engine, image, None, None, Some(said)).await?;
     let root = place.directories.root().display().to_string();
     let workspace = place.directories.workspace().display().to_string();
     let entrypoint = action.entrypoint.map(|entrypoint| [entrypoint.to_owned()]);
@@ -61,6 +61,7 @@ async fn start(
         network: None,
         ports: &[],
         health: None,
+        extras: None,
     };
     // A runner that was killed may have left it.
     engine.remove(name).await?;

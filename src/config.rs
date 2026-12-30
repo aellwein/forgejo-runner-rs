@@ -6,6 +6,7 @@
 
 use std::{env, fmt, fs, io, num::NonZeroUsize, path::PathBuf, str::FromStr, time::Duration};
 
+use glob::PatternError;
 use reqwest::header::HeaderValue;
 use thiserror::Error;
 use url::Url;
@@ -15,6 +16,7 @@ use crate::{
     cache,
     engine::{Address, AddressError, Engine, Tls, TlsError},
     label::{Label, LabelError},
+    volumes::AllowedVolumes,
     workflow::Env,
 };
 
@@ -32,6 +34,8 @@ pub const ENGINE: &str = "FORGEJO_RUNNER_DOCKER_HOST";
 pub const CACHE_DIR: &str = "FORGEJO_RUNNER_CACHE_DIR";
 pub const CACHE_SIZE: &str = "FORGEJO_RUNNER_CACHE_SIZE";
 pub const CACHE_HOST: &str = "FORGEJO_RUNNER_CACHE_HOST";
+/// Patterns for the volumes and directories that workflows may mount, separated by commas.
+pub const VALID_VOLUMES: &str = "FORGEJO_RUNNER_VALID_VOLUMES";
 /// Starts the names of the variables that every job gets: what follows is the name in the job.
 pub const JOB_ENV: &str = "FORGEJO_RUNNER_ENV_";
 /// What other tools use, so it counts if `ENGINE` is not set.
@@ -122,6 +126,8 @@ pub struct Config {
     pub cache: Option<cache::Options>,
     /// The variables that every job gets.
     pub job_env: Env,
+    /// What the containers of workflows may mount.
+    pub valid_volumes: AllowedVolumes,
 }
 
 #[derive(Debug, Error)]
@@ -164,6 +170,8 @@ pub enum ConfigError {
          GITHUB_ or FORGEJO_ are set by the runner"
     )]
     JobVariable(String),
+    #[error("{VALID_VOLUMES} holds a pattern that cannot be read")]
+    ValidVolumes(#[from] PatternError),
     #[error(transparent)]
     Label(#[from] LabelError),
 }
@@ -256,6 +264,11 @@ impl Config {
             host: get(CACHE_HOST),
         });
 
+        let valid_volumes = get(VALID_VOLUMES).map_or_else(
+            || Ok(AllowedVolumes::default()),
+            |patterns| patterns.parse(),
+        )?;
+
         Ok(Self {
             url,
             uuid,
@@ -269,6 +282,7 @@ impl Config {
             engine,
             cache,
             job_env: Env::new(),
+            valid_volumes,
         })
     }
 
@@ -466,6 +480,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reads_which_volumes_are_allowed() {
+        let allows = |variables: &[(&str, &str)]| {
+            load(variables)
+                .unwrap()
+                .valid_volumes
+                .allows("cache:/cache")
+        };
+        assert!(!allows(&[]));
+        assert!(allows(&[(VALID_VOLUMES, "data,cache")]));
+        let wrong = load(&[(VALID_VOLUMES, "[")]);
+        assert!(matches!(wrong, Err(ConfigError::ValidVolumes(_))));
+    }
     #[test]
     fn does_not_show_the_token() {
         assert!(!format!("{:?}", load(&[]).unwrap()).contains("not-a-real-token"));

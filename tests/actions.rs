@@ -1067,7 +1067,7 @@ const ACTION_IMAGE: &str =
 async fn pull_action_image(socket: &str) {
     let engine = Engine::new(socket.parse().unwrap());
     if engine.image(ACTION_IMAGE).await.unwrap().is_none() {
-        engine.pull(ACTION_IMAGE, None, None).await.unwrap();
+        engine.pull(ACTION_IMAGE, None, None, None).await.unwrap();
     }
 }
 

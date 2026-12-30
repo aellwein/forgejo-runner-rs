@@ -12,7 +12,7 @@ use hyper::{
     Method, Request, Response,
     body::Incoming,
     client::conn::http1::{self, SendRequest},
-    header,
+    header::{self, HeaderValue},
 };
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
@@ -42,6 +42,7 @@ pub(super) async fn send(
     method: Method,
     path: &str,
     body: Option<(&str, Bytes)>,
+    auth: Option<&HeaderValue>,
 ) -> Result<Response<Incoming>, EngineError> {
     let unreachable = |source: io::Error| EngineError::Connect {
         address: address.clone(),
@@ -69,6 +70,9 @@ pub(super) async fn send(
         .method(method)
         .uri(format!("{VERSION}{path}"))
         .header(header::HOST, host);
+    if let Some(auth) = auth {
+        request = request.header("X-Registry-Auth", auth);
+    }
     let body = match body {
         Some((content_type, body)) => {
             request = request.header(header::CONTENT_TYPE, content_type);
