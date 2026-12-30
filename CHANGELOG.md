@@ -3,7 +3,7 @@
 This file lists what changes between releases. The versions follow [SemVer](https://semver.org/) for the
 runner: its configuration, and what it does with a workflow. The library in the crate is not covered.
 
-## 1.0.0 - 2026-12-30
+## Unreleased
 
 The first stable release, and the first on crates.io besides its release candidates.
 
@@ -13,6 +13,7 @@ The first stable release, and the first on crates.io besides its release candida
 - The progress of image pulls is in the log of the job.
 - A guide to deployment, in `docs/deployment.md`.
 - The crate `forgejo-runner` on crates.io, with signatures and provenance on the GitHub release.
+- A signed Helm chart on ghcr.io, with Docker or Podman next to the runner.
 
 ### Changed
 
@@ -27,6 +28,12 @@ The first stable release, and the first on crates.io besides its release candida
   a line, and a stream from the container engine that breaks off is said to have.
 
 The changes are those since 0.4.0.
+
+## 1.0.0-rc.3 - 2026-12-30
+
+### Added
+
+- A signed Helm chart on ghcr.io, with Docker or Podman next to the runner.
 
 ## 1.0.0-rc.2 - 2026-12-30
 

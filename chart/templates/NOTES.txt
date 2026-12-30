@@ -1,0 +1,9 @@
+forgejo-runner-rs is installed as {{ include "forgejo-runner-rs.fullname" . }}, with {{ .Values.engine.type }} next to it.
+
+The pod starts once the secret "{{ .Values.existingSecret }}" exists with the keys "{{ .Values.secretKeys.uuid }}" and "{{ .Values.secretKeys.token }}".
+Then the runner shows as online in Forgejo, with the labels:
+{{- range .Values.labels }}
+  {{ . }}
+{{- end }}
+
+  kubectl logs -n {{ .Release.Namespace }} deploy/{{ include "forgejo-runner-rs.fullname" . }} -c runner

@@ -77,6 +77,8 @@ For Docker, replace `FORGEJO_RUNNER_DOCKER_HOST` with `SupplementaryGroups=docke
 
 ## In Kubernetes
 
+The [Helm chart](../chart/README.md) sets all of this up. Without Helm:
+
 Run the engine as a sidecar in the pod of the runner, so that its socket stays within the pod. As a native
 sidecar (an init container with `restartPolicy: Always`) it starts before the runner and stops after it.
 Docker actions in host jobs mount the workspace, so both containers have the work directory at the same

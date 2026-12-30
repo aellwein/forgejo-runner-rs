@@ -8,8 +8,9 @@ name: Release
 #   package     builds the crate and signs it (GPG and Sigstore)
 #   image       builds and pushes the image of each architecture, manifest combines them
 #   publish     publishes the crate to crates.io
-#   release     creates the GitHub release as a draft, with the signed crate attached
-#   provenance  creates the SLSA provenance of the crate, and attach_provenance adds it
+#   chart       pushes the signed Helm chart to ghcr.io and keeps a signed copy for the release
+#   release     creates the GitHub release as a draft, with the signed crate and chart attached
+#   provenance  creates the SLSA provenance of both, and attach_provenance adds it
 #
 # The release stays a draft. Publish it by hand after you have looked at the assets.
 #
@@ -28,6 +29,8 @@ env:
   CARGO_TERM_COLOR: always
   CRATE: forgejo-runner
   IMAGE: ghcr.io/aellwein/forgejo-runner-rs
+  CHART_NAME: forgejo-runner-rs
+  CHART_REPOSITORY: aellwein/forgejo-runner-rs
 
 permissions:
   contents: read
@@ -149,8 +152,6 @@ jobs:
       contents: read
       # For the keyless Sigstore signature.
       id-token: write
-    outputs:
-      hashes: ${{ steps.subjects.outputs.hashes }}
     env:
       VERSION: ${{ needs.check_tag.outputs.version }}
     steps:
@@ -167,13 +168,6 @@ jobs:
           cargo package --locked
           mkdir dist
           cp "target/package/${CRATE}-${VERSION}.crate" dist/
-
-      # The digest of the crate, in the format the provenance job expects.
-      - name: Hash the crate for provenance
-        id: subjects
-        run: |
-          cd dist
-          echo "hashes=$(sha256sum "${CRATE}-${VERSION}.crate" | base64 -w0)" >> "$GITHUB_OUTPUT"
 
       - name: Import GPG key
         id: gpg
@@ -359,14 +353,106 @@ jobs:
             cargo publish --locked
           fi
 
-  # Creates the GitHub release as a draft, with the notes from the changelog and the signed crate. An
-  # existing draft or release for the tag is reused.
-  release:
-    name: GitHub release
+  # Publishes the chart, after the crate, so that nothing of it is out before the approval. The chart
+  # version and app version are the release version, and the image is pinned by digest. The package
+  # has to be made public once, after its first push, in the package settings on GitHub.
+  chart:
+    name: Helm chart
     needs: [check_tag, manifest, publish]
     runs-on: ubuntu-26.04
     permissions:
+      contents: read
+      packages: write
+      # For the keyless Sigstore signature.
+      id-token: write
+    env:
+      VERSION: ${{ needs.check_tag.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare the Helm chart
+        env:
+          IMAGE_REFERENCE: ${{ needs.manifest.outputs.image }}
+        run: |
+          export DIGEST="${IMAGE_REFERENCE##*@}"
+          yq -e -i '.version = strenv(VERSION) | .appVersion = strenv(VERSION)' chart/Chart.yaml
+          yq -e -i '.image.hash = strenv(DIGEST)' chart/values.yaml
+          case "$VERSION" in
+            *-*) yq -i '.annotations["artifacthub.io/prerelease"] = "true"' chart/Chart.yaml ;;
+          esac
+
+      - name: Import GPG key
+        id: gpg
+        uses: crazy-max/ghaction-import-gpg@a5df6135843fedd691afbe38f541d68ee155b7fb # v7.1.0
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+
+      # Helm requires the legacy GPG format
+      # @link https://helm.sh/docs/topics/provenance/#the-workflow
+      - name: Convert GPG v2 key
+        env:
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          gpg --export > ~/.gnupg/pubring.gpg
+          printf '%s' "${GPG_PASSPHRASE}" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --export-secret-key > ~/.gnupg/secring.gpg
+
+      - name: Push and sign the OCI chart
+        uses: appany/helm-oci-chart-releaser@d94988c92bed2e09c6113981f15f8bb495d10943 # v0.5.0
+        with:
+          name: ${{ env.CHART_NAME }}
+          registry: ghcr.io
+          repository: ${{ env.CHART_REPOSITORY }}
+          tag: ${{ env.VERSION }}
+          path: chart
+          registry_username: ${{ github.actor }}
+          registry_password: ${{ secrets.GITHUB_TOKEN }}
+          sign: true
+          signing_key: ${{ steps.gpg.outputs.name }}
+          signing_passphrase: ${{ secrets.GPG_PASSPHRASE }}
+
+      # A copy for the GitHub release, with a detached signature.
+      - name: Package and sign the chart for the release
+        env:
+          GPG_KEY: ${{ steps.gpg.outputs.name }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          helm package chart --destination dist
+          chart="dist/${CHART_NAME}-${VERSION}.tgz"
+          printf '%s' "${GPG_PASSPHRASE}" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --local-user "${GPG_KEY}" --armor --detach-sign --output "${chart}.asc" "${chart}"
+          gpg --batch --verify "${chart}.asc" "${chart}"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign the chart with Sigstore
+        run: |
+          chart="dist/${CHART_NAME}-${VERSION}.tgz"
+          cosign sign-blob --yes --bundle "${chart}.sigstore.json" "${chart}"
+
+      - name: Upload the signed chart
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Creates the GitHub release as a draft, with the notes from the changelog, the crate and the chart. An
+  # existing draft or release for the tag is reused.
+  release:
+    name: GitHub release
+    needs: [check_tag, manifest, publish, chart]
+    runs-on: ubuntu-26.04
+    permissions:
       contents: write
+    outputs:
+      hashes: ${{ steps.subjects.outputs.hashes }}
     env:
       VERSION: ${{ needs.check_tag.outputs.version }}
     steps:
@@ -380,6 +466,19 @@ jobs:
         with:
           name: crate
           path: dist
+
+      - name: Download the signed chart
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chart
+          path: dist
+
+      # The digests of the crate and the chart, in the format the provenance job expects.
+      - name: Hash the files for provenance
+        id: subjects
+        run: |
+          cd dist
+          echo "hashes=$(sha256sum "${CRATE}-${VERSION}.crate" "${CHART_NAME}-${VERSION}.tgz" | base64 -w0)" >> "$GITHUB_OUTPUT"
 
       - name: Read the release notes from the changelog
         env:
@@ -396,7 +495,7 @@ jobs:
           fi
           printf '\n### Image\n\n`%s`\n' "$PUSHED" >> notes.md
 
-      - name: Create the release and attach the signed crate
+      - name: Create the release and attach the signed files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -404,15 +503,14 @@ jobs:
           case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
           gh release view "${VERSION}" > /dev/null 2>&1 ||
             gh release create "${VERSION}" --verify-tag --draft "${prerelease[@]}" --title "${VERSION}" --notes-file notes.md
-          file="dist/${CRATE}-${VERSION}.crate"
-          gh release upload "${VERSION}" "${file}" "${file}.asc" "${file}.sigstore.json" --clobber
+          gh release upload "${VERSION}" dist/* --clobber
 
-  # SLSA provenance of the crate, as a workflow artifact. Pinned by commit SHA (v2.1.0). The generator
+  # SLSA provenance of the crate and the chart, as a workflow artifact. Pinned by commit SHA (v2.1.0). The generator
   # is compiled from source because a downloaded one is looked up by tag, which a SHA pin does not
   # provide. It must not upload to the release itself: it would not find the draft by its tag, and
   # create a second, public release.
   provenance:
-    needs: [check_tag, package, release]
+    needs: [check_tag, release]
     # The generator's own jobs ask for contents: write, and a called workflow cannot have more
     # permissions than its caller, even if it does not use them with upload-assets: false.
     permissions:
@@ -421,7 +519,7 @@ jobs:
       id-token: write
     uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@f7dd8c54c2067bafc12ca7a55595d5ee9b75204a # v2.1.0
     with:
-      base64-subjects: ${{ needs.package.outputs.hashes }}
+      base64-subjects: ${{ needs.release.outputs.hashes }}
       upload-assets: false
       compile-generator: true
 

@@ -145,3 +145,30 @@ jobs:
           docker build --file Dockerfile --tag forgejo-runner-rs:ci dist
           output=$(docker run --rm forgejo-runner-rs:ci 2>&1) && exit 1
           echo "$output" | grep 'FORGEJO_INSTANCE_URL is not set'
+
+  # The chart is rendered with both engines, and must refuse to install without what it needs.
+  chart:
+    name: chart
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint and render
+        run: |
+          set=(--set instanceUrl=https://forgejo.example.org --set existingSecret=runner)
+          helm lint chart "${set[@]}"
+          for engine in docker podman; do
+            helm template runner chart "${set[@]}" --set engine.type="$engine" --set cache.persistence.enabled=true > /dev/null
+          done
+          refuses() {
+            if helm template runner chart "$@" > /dev/null 2>&1; then
+              echo "::error::the chart renders with: $*"
+              exit 1
+            fi
+          }
+          refuses --set instanceUrl=https://forgejo.example.org
+          refuses --set existingSecret=runner
+          refuses "${set[@]}" --set engine.type=other

@@ -1,0 +1,106 @@
+# Default values for the forgejo-runner-rs chart. Everything can be overridden with --set or a values file.
+
+# URL of the Forgejo instance, for example https://forgejo.example.org. Required.
+instanceUrl: ""
+
+# Name of a secret in the namespace of the release that holds the UUID and the token of a runner,
+# which you have created in Forgejo. Required.
+existingSecret: ""
+# The keys of that secret.
+secretKeys:
+  uuid: uuid
+  token: token
+
+# What the runner takes jobs for, see https://forgejo.org/docs/latest/user/actions/#choosing-the-runner.
+# `name:docker://image` runs jobs in containers of the engine. Name images in full, as Podman needs it.
+labels:
+  - docker:docker://docker.io/library/node:26-trixie
+
+# How many jobs run at once.
+capacity: 1
+# Seconds that running jobs may go on when the pod stops, before they are cancelled.
+shutdownTimeoutSeconds: 600
+# Seconds that cancelled jobs have to clean up, on top of the above.
+cleanupSeconds: 300
+# Log filter of the runner (RUST_LOG).
+logLevel: info
+
+image:
+  repository: ghcr.io/aellwein/forgejo-runner-rs
+  # The release process sets `hash` to the image digest. Set `tag` to use a tag instead.
+  # The image has no shell, so it runs jobs in containers only. For host jobs, use an image of your own
+  # with the runner at /bin/forgejo-runner and what your jobs need.
+  tag: ""
+  hash: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# More environment variables of the runner, see the README of the project.
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []
+
+resources: {}
+  # requests:
+  #   cpu: 100m
+  #   memory: 128Mi
+  # limits:
+  #   memory: 512Mi
+
+# The socket of the engine belongs to root.
+securityContext:
+  runAsUser: 0
+  allowPrivilegeEscalation: false
+
+engine:
+  # docker or podman. It runs next to the runner, in the same pod.
+  type: podman
+  docker:
+    image:
+      repository: docker.io/library/docker
+      tag: 29.10.2-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
+      pullPolicy: IfNotPresent
+  podman:
+    image:
+      repository: quay.io/podman/stable
+      tag: v6.2.1@sha256:64b7c2dea31cb05d9a1adb07415949b266fd9381e85fa0ac168714ed74c227da
+      pullPolicy: IfNotPresent
+  # Containers of jobs need this. Treat the pod as root on its node.
+  securityContext:
+    privileged: true
+  # Jobs run here, so this is where they need CPU and memory.
+  resources: {}
+  # The images of the engine. They are gone when the pod is, unless you name a claim.
+  storage:
+    sizeLimit: 20Gi
+    existingClaim: ""
+  # Removes images that no container uses.
+  prune:
+    enabled: true
+    olderThan: 48h
+    interval: 6h
+    resources: {}
+
+# The work directory of the jobs, shared by the runner and the engine.
+work:
+  sizeLimit: 10Gi
+
+# The cache of actions/cache, which the runner serves itself.
+cache:
+  # In MiB. 0 switches the cache off.
+  sizeMiB: 4096
+  persistence:
+    # Without it the cache is gone with the pod.
+    enabled: false
+    size: 5Gi
+    # Empty uses the cluster's default storage class.
+    storageClassName: ""
+    existingClaim: ""
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
