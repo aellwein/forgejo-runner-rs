@@ -146,6 +146,79 @@ jobs:
           output=$(docker run --rm forgejo-runner-rs:ci 2>&1) && exit 1
           echo "$output" | grep 'FORGEJO_INSTANCE_URL is not set'
 
+  # The other architectures are cross-compiled, as in the release workflow, and run in emulation.
+  cross:
+    name: cross (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: armv7
+            runner: ubuntu-26.04
+            platform: linux/arm/v7
+            target: armv7-unknown-linux-musleabihf
+          - arch: ppc64le
+            runner: ubuntu-26.04
+            platform: linux/ppc64le
+            target: powerpc64le-unknown-linux-musl
+          - arch: riscv64
+            runner: ubuntu-26.04
+            platform: linux/riscv64
+            target: riscv64gc-unknown-linux-musl
+          # As in the release workflow: glibc, and one that is not newer than the one of the image.
+          - arch: s390x
+            runner: ubuntu-24.04
+            platform: linux/s390x
+            target: s390x-unknown-linux-gnu
+            libc: glibc
+    env:
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+      LIBC: ${{ matrix.libc || 'musl' }}
+      # The cross toolchain links riscv64 dynamically unless told otherwise.
+      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install the cross toolchain
+        uses: taiki-e/setup-cross-toolchain-action@be8cad6b026df20e8391bf21ae06f34a569cf34a # v1.46.1
+        with:
+          target: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --locked --release --target "$TARGET"
+
+      # The image of the musl builds has no C library.
+      - name: Check that the binary is static
+        if: ${{ !matrix.libc }}
+        run: file "target/$TARGET/release/forgejo-runner" | grep -E 'statically linked|static-pie linked'
+
+      # The other tests run jobs and containers, which emulation is not for.
+      - name: Test
+        run: cargo test --locked --target "$TARGET" --lib --test cache --test client --test tls
+
+      - name: Check that the image builds and starts
+        run: |
+          mkdir dist
+          cp "target/$TARGET/release/forgejo-runner" LICENSE NOTICE dist/
+          docker build --file Dockerfile --platform "$PLATFORM" --build-arg LIBC="$LIBC" --tag forgejo-runner-rs:ci dist
+          output=$(docker run --rm --platform "$PLATFORM" forgejo-runner-rs:ci 2>&1) && exit 1
+          echo "$output" | grep 'FORGEJO_INSTANCE_URL is not set'
+
   # The chart is rendered with both engines, and must refuse to install without what it needs.
   chart:
     name: chart

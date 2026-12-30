@@ -26,6 +26,8 @@ on Kubernetes 1.29 or later, with Docker or Podman next to it. The chart is publ
 `engine.type` is `podman` (the default) or `docker`. It runs in the pod of the runner as a native sidecar, so it
 starts before the runner and stops after it, and its socket stays within the pod.
 
+The Podman image has no `arm/v7` and `riscv64`: set `engine.type=docker` there.
+
 **The engine is privileged: treat the pod as root on its node.** Use it only for workflows you trust, and do not
 put it next to workloads that must be protected from it.
 
