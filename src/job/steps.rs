@@ -133,7 +133,7 @@ pub(super) async fn run(
         reporter.start_step(index);
         let (step_outcome, outputs) = run.main(node, prepared, state, reporter).await;
         reporter.end_step(index, step_outcome);
-        run.finish(node, step_outcome, &outputs, state);
+        run.finish(node, step_outcome, &outputs, state, reporter);
     }
     // The last to set up is the first to clean up.
     for node in nodes.iter().rev() {
@@ -180,8 +180,9 @@ impl Run<'_> {
         outcome: Outcome,
         outputs: &Env,
         state: &mut State,
+        reporter: &mut Reporter<'_>,
     ) {
-        let conclusion = conclusion(node.step, outcome);
+        let conclusion = state.conclusion(node.step, outcome, reporter);
         state.remember(node.step, outcome, conclusion, outputs);
         self.count(outcome, conclusion);
     }
@@ -208,7 +209,7 @@ impl Run<'_> {
         state: &mut State,
         reporter: &mut Reporter<'_>,
     ) -> (Outcome, Env) {
-        let Prepared { env, work } = match prepared {
+        let Prepared { env, work, timeout } = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 reporter.log(format!("Cannot run the step: {error}"));
@@ -217,8 +218,14 @@ impl Run<'_> {
         };
         self.ran.insert(node.id.clone());
         match work {
-            Work::Program(code) => self.program(node, code, env, state, reporter).await,
-            Work::Composite(action) => self.composite(node, action, env, state, reporter).await,
+            Work::Program(code) => {
+                self.program(node, code, (env, timeout), state, reporter)
+                    .await
+            }
+            Work::Composite(action) => {
+                self.composite(node, action, (env, timeout), state, reporter)
+                    .await
+            }
             Work::Local(path) => self.local(node, &path, state, reporter).await,
         }
     }
@@ -315,7 +322,7 @@ impl Run<'_> {
         };
         let name = if phase == Phase::Pre { "Pre" } else { "Post" };
         let outcome = match prepared {
-            Ok(Prepared { env, work }) => {
+            Ok(Prepared { env, work, timeout }) => {
                 // Its steps count for themselves.
                 if let Work::Composite(action) = work {
                     self.composite_around(node, phase, action, env, state, reporter)
@@ -325,7 +332,8 @@ impl Run<'_> {
                 // Else it is a program: an action that was not read has no `used` to get here.
                 let Work::Program(code) = work else { return };
                 reporter.log(format!("{name} {}", used.uses));
-                self.program(node, code, env, state, reporter).await.0
+                let settings = (env, timeout);
+                self.program(node, code, settings, state, reporter).await.0
             }
             Err(error) => {
                 reporter.log(format!("{name} {}", used.uses));
@@ -333,14 +341,15 @@ impl Run<'_> {
                 Outcome::Failure
             }
         };
-        self.count(outcome, conclusion(node.step, outcome));
+        let conclusion = state.conclusion(node.step, outcome, reporter);
+        self.count(outcome, conclusion);
     }
 
     async fn program(
         &mut self,
         node: &Node<'_>,
         code: Code,
-        env: Env,
+        (env, timeout): (Env, Option<Duration>),
         state: &mut State,
         reporter: &mut Reporter<'_>,
     ) -> (Outcome, Env) {
@@ -349,7 +358,7 @@ impl Run<'_> {
         } else {
             self.deadline
         };
-        let timeout = node.step.timeout.map(|timeout| Instant::now() + timeout);
+        let timeout = timeout.map(|timeout| Instant::now() + timeout);
         let limit = [self.limit, timeout]
             .into_iter()
             .flatten()
@@ -371,14 +380,5 @@ impl Run<'_> {
             reporter,
         )
         .await
-    }
-}
-
-/// What a step counts as, which `continue-on-error` can change.
-fn conclusion(step: &Step, outcome: Outcome) -> Outcome {
-    if outcome == Outcome::Failure && step.continue_on_error {
-        Outcome::Success
-    } else {
-        outcome
     }
 }

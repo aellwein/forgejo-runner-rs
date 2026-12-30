@@ -82,6 +82,75 @@ async fn gives_every_job_the_configured_variables() {
 }
 
 #[tokio::test]
+async fn evaluates_the_environment_and_time_limits_from_expressions() {
+    let report = run(
+        "deferred",
+        r#"    runs-on: test
+    env: ${{ fromJSON('{"SHARED":"job","PORT":80}') }}
+    timeout-minutes: ${{ 5 }}
+    steps:
+      - run: echo "$SHARED $PORT"
+      - run: echo "$SHARED $OWN"
+        env: ${{ fromJSON(format('{{"OWN":"{0}"}}', env.SHARED)) }}
+        timeout-minutes: ${{ '1' }}
+      - run: sleep 30
+        timeout-minutes: ${{ '0' }}
+      - if: always()
+        run: echo x
+        env: ${{ 'text' }}
+      - if: always()
+        run: echo x
+        timeout-minutes: ${{ 'soon' }}
+"#,
+    )
+    .await;
+
+    assert_eq!(report.log_of(0), ["job 80"]);
+    assert_eq!(report.log_of(1), ["job job"]);
+    assert_eq!(
+        report.steps(),
+        [
+            TaskResult::Success,
+            TaskResult::Success,
+            TaskResult::Failure,
+            TaskResult::Failure,
+            TaskResult::Failure
+        ],
+        "{:?}",
+        report.lines
+    );
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|line| line.contains("`env` must come to names with plain values"))
+    );
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|line| line.contains("whole number of minutes"))
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_job_whose_time_limit_is_no_number() {
+    let report = run(
+        "bad-limit",
+        "    runs-on: test\n    timeout-minutes: ${{ 'soon' }}\n    steps: [{ run: x }]\n",
+    )
+    .await;
+
+    assert_eq!(report.result(), TaskResult::Failure);
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|line| line.contains("whole number of minutes"))
+    );
+}
+
+#[tokio::test]
 async fn skips_the_steps_after_a_failure() {
     let report = run(
         "failure",

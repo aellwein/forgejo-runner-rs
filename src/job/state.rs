@@ -4,7 +4,7 @@
 
 //! What the steps of a job share and pass on to each other: the contexts and the environment.
 
-use std::mem;
+use std::{mem, time::Duration};
 
 use serde_json::{Map, Value, json};
 
@@ -46,6 +46,8 @@ pub(super) struct State {
 pub(super) struct Prepared<'a> {
     pub(super) env: Env,
     pub(super) work: Work<'a>,
+    /// The time that the step has of its own.
+    pub(super) timeout: Option<Duration>,
 }
 
 pub(super) enum Work<'a> {
@@ -220,7 +222,7 @@ impl State {
         for level in [&job.workflow_env, &job.env] {
             let mut env = state.env.clone();
             state.show_env(&env);
-            env.extend(state.scope(Status::Success).interpolate_values(level)?);
+            env.extend(level.evaluate(&state.scope(Status::Success))?);
             state.env = env;
         }
         Ok(state)
@@ -295,7 +297,7 @@ impl State {
         // The condition sees the environment of the step.
         let mut env = self.env.clone();
         self.show_env(&env);
-        env.extend(self.step_scope(status).interpolate_values(&step.env)?);
+        env.extend(step.env.evaluate(&self.step_scope(status))?);
         self.show_env(&env);
         let scope = self.step_scope(status);
         if !scope.condition(condition)? {
@@ -369,7 +371,12 @@ impl State {
             let path = format!("{}:{path}", self.paths.join(":"));
             env.insert("PATH".to_owned(), path);
         }
-        Ok(Some(Prepared { env, work }))
+        let timeout = step.timeout.as_ref();
+        let timeout = timeout
+            .map(|limit| limit.limit(&self.step_scope(status)))
+            .transpose()?
+            .flatten();
+        Ok(Some(Prepared { env, work, timeout }))
     }
 
     /// The state for the steps of the composite action `used`, which start with `env` and have
@@ -439,6 +446,29 @@ impl State {
                 ));
             } else {
                 self.export(name, value);
+            }
+        }
+    }
+
+    /// What a step that came to `outcome` counts as, which `continue-on-error` can change.
+    pub(super) fn conclusion(
+        &self,
+        step: &Step,
+        outcome: Outcome,
+        reporter: &mut Reporter<'_>,
+    ) -> Outcome {
+        if outcome != Outcome::Failure {
+            return outcome;
+        }
+        match step
+            .continue_on_error
+            .is_set(&self.step_scope(status_of(outcome)))
+        {
+            Ok(true) => Outcome::Success,
+            Ok(false) => outcome,
+            Err(error) => {
+                reporter.log(format!("Cannot evaluate `continue-on-error`: {error}."));
+                outcome
             }
         }
     }

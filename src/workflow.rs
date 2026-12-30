@@ -7,6 +7,7 @@
 
 mod call;
 mod container;
+mod deferred;
 mod service;
 mod strategy;
 
@@ -18,8 +19,18 @@ use thiserror::Error;
 
 use crate::action::Uses;
 
-pub use self::{container::JobContainer, service::Service, strategy::Strategy};
-use self::{container::RawContainer, service::RawService, strategy::RawStrategy};
+pub use self::{
+    container::JobContainer,
+    deferred::{Deferred, Variables},
+    service::Service,
+    strategy::Strategy,
+};
+use self::{
+    container::RawContainer,
+    deferred::{flag, time_limit},
+    service::RawService,
+    strategy::RawStrategy,
+};
 
 pub type Env = BTreeMap<String, String>;
 
@@ -53,20 +64,20 @@ pub struct Step {
     pub condition: Option<String>,
     pub run: Run,
     /// The environment of the step alone.
-    pub env: Env,
-    pub timeout: Option<Duration>,
-    pub continue_on_error: bool,
+    pub env: Variables,
+    pub timeout: Option<Deferred<Duration>>,
+    pub continue_on_error: Deferred<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     pub condition: Option<String>,
     pub runs_on: Vec<String>,
-    pub workflow_env: Env,
-    pub env: Env,
+    pub workflow_env: Variables,
+    pub env: Variables,
     pub outputs: Env,
     pub steps: Vec<Step>,
-    pub timeout: Option<Duration>,
+    pub timeout: Option<Deferred<Duration>>,
     pub strategy: Strategy,
     pub services: Vec<Service>,
     pub container: Option<JobContainer>,
@@ -91,7 +102,7 @@ struct RawWorkflow {
     #[serde(default)]
     on: Value,
     #[serde(default)]
-    env: Env,
+    env: Variables,
     #[serde(default)]
     defaults: RawDefaults,
     jobs: BTreeMap<String, RawJob>,
@@ -122,7 +133,7 @@ enum OneOrMany {
 struct RawJob {
     runs_on: OneOrMany,
     #[serde(default)]
-    env: Env,
+    env: Variables,
     #[serde(default)]
     defaults: RawDefaults,
     #[serde(default)]
@@ -162,11 +173,10 @@ pub(crate) struct RawStep {
     with: Env,
     shell: Option<String>,
     #[serde(default)]
-    env: Env,
+    env: Variables,
     working_directory: Option<String>,
     timeout_minutes: Option<Value>,
-    #[serde(default)]
-    continue_on_error: bool,
+    continue_on_error: Option<Value>,
     id: Option<String>,
     #[serde(rename = "if")]
     condition: Option<String>,
@@ -174,16 +184,6 @@ pub(crate) struct RawStep {
     _name: Option<IgnoredAny>,
     #[serde(flatten)]
     other: BTreeMap<String, IgnoredAny>,
-}
-
-/// A `timeout-minutes`, which the server writes as a string.
-fn time_limit(minutes: Option<Value>) -> Result<Option<Duration>, WorkflowError> {
-    minutes
-        .map(|value| {
-            let minutes: u64 = strategy::parse(value, "timeout-minutes")?;
-            Ok(Duration::from_secs(minutes.saturating_mul(60)))
-        })
-        .transpose()
 }
 
 fn unsupported(what: &str) -> WorkflowError {
@@ -244,7 +244,7 @@ impl Step {
             run,
             env: step.env,
             timeout: time_limit(step.timeout_minutes)?,
-            continue_on_error: step.continue_on_error,
+            continue_on_error: flag(step.continue_on_error)?,
         })
     }
 }
@@ -339,10 +339,11 @@ mod tests {
                  steps: [{{ run: x, timeout-minutes: {limit} }}]"
             ))
             .unwrap();
-            let expected = Some(Duration::from_secs(minutes * 60));
-            assert_eq!((job.timeout, job.steps[0].timeout), (expected, expected));
+            let expected = Some(Deferred::Known(Duration::from_secs(minutes * 60)));
+            assert_eq!(job.timeout, expected);
+            assert_eq!(job.steps[0].timeout, expected);
         }
-        for bad in ["soon", r#""-1""#, "1.5", "${{ inputs.limit }}"] {
+        for bad in ["soon", r#""-1""#, "1.5"] {
             for job in [
                 format!("    runs-on: a\n    timeout-minutes: {bad}\n    steps: []"),
                 format!("    runs-on: a\n    steps: [{{ run: x, timeout-minutes: '{bad}' }}]"),
@@ -380,7 +381,7 @@ jobs:
         )
         .unwrap();
         assert_eq!(job.runs_on, ["rs-test"]);
-        assert_eq!(job.timeout, Some(Duration::from_secs(120)));
+        assert_eq!(job.timeout, Some(Deferred::Known(Duration::from_secs(120))));
         let [one, two] = job.steps.as_slice() else {
             panic!("two steps");
         };
@@ -390,14 +391,25 @@ jobs:
             working_directory: Some(directory.to_owned()),
         };
         assert_eq!(one.run, script("echo one", Shell::Sh, "outer"));
-        assert_eq!(job.env["B"], "job");
-        assert_eq!(job.workflow_env["N"], "1");
-        assert_eq!(job.workflow_env["T"], "true");
-        assert!(one.env.is_empty());
+        let map = |pairs: &[(&str, &str)]| {
+            let pairs = pairs.iter();
+            let pairs = pairs.map(|&(name, value)| (name.to_owned(), value.to_owned()));
+            Variables::Map(pairs.collect())
+        };
+        assert_eq!(job.env, map(&[("B", "job"), ("C", "job")]));
+        let workflow = [
+            ("A", "workflow"),
+            ("B", "workflow"),
+            ("N", "1"),
+            ("T", "true"),
+        ];
+        assert_eq!(job.workflow_env, map(&workflow));
+        assert_eq!(one.env, Variables::default());
         assert_eq!(two.run, script("echo two", Shell::Bash, "inner"));
-        assert_eq!(two.env["C"], "step");
-        assert!(two.continue_on_error && !one.continue_on_error);
-        assert_eq!(two.timeout, Some(Duration::from_secs(60)));
+        assert_eq!(two.env, map(&[("C", "step")]));
+        assert_eq!(two.continue_on_error, Deferred::Known(true));
+        assert_eq!(one.continue_on_error, Deferred::Known(false));
+        assert_eq!(two.timeout, Some(Deferred::Known(Duration::from_secs(60))));
     }
 
     #[test]

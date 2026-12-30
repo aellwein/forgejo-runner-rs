@@ -41,6 +41,10 @@ pub enum ExpressionError {
     Arguments(String),
     #[error("`case` needs a true or false to decide by, not {0:?}")]
     Predicate(String),
+    #[error("`timeout-minutes` needs a whole number of minutes, not {0:?}")]
+    Minutes(String),
+    #[error("`env` must come to names with plain values")]
+    Variables,
     #[error("unclosed quote in {0:?}")]
     Quote(String),
 }
@@ -102,6 +106,43 @@ impl Scope<'_> {
         values
             .iter()
             .map(|(name, value)| Ok((name.clone(), self.interpolate(value)?)))
+            .collect()
+    }
+
+    /// The value of `template`, which is one `${{ … }}` and nothing else.
+    fn value(&self, template: &str) -> Result<Value, ExpressionError> {
+        let wrong = || syntax("it must be one expression and nothing else");
+        let inner = template.trim().strip_prefix("${{").ok_or_else(wrong)?;
+        match tokenize(inner)? {
+            (tokens, Some("")) => self.evaluate(&Parser::parse(tokens)?),
+            _ => Err(wrong()),
+        }
+    }
+
+    /// Whether the value of the expression `template` counts as true.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it is no expression or cannot be evaluated.
+    pub fn is_truthy(&self, template: &str) -> Result<bool, ExpressionError> {
+        Ok(truthy(&self.value(template)?))
+    }
+
+    /// The names and values of the object that the expression `template` comes to.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be evaluated or comes to something else.
+    pub fn variables(&self, template: &str) -> Result<BTreeMap<String, String>, ExpressionError> {
+        let Value::Object(object) = self.value(template)? else {
+            return Err(ExpressionError::Variables);
+        };
+        object
+            .into_iter()
+            .map(|(name, value)| match value {
+                Value::Array(_) | Value::Object(_) => Err(ExpressionError::Variables),
+                value => Ok((name, to_text(&value))),
+            })
             .collect()
     }
 

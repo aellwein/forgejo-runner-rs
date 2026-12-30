@@ -5,7 +5,7 @@
 //! The steps of a composite action, run as a level of their own: with their own `steps` and
 //! `inputs`, and status functions that ask about them alone.
 
-use std::mem;
+use std::{mem, time::Duration};
 
 use tokio::time::Instant;
 
@@ -30,13 +30,13 @@ impl Run<'_> {
         &mut self,
         node: &Node<'_>,
         action: Action<'_>,
-        env: Env,
+        (env, timeout): (Env, Option<Duration>),
         state: &mut State,
         reporter: &mut Reporter<'_>,
     ) -> (Outcome, Env) {
         let outer = mem::replace(&mut self.outcome, Outcome::Success);
         let limit = self.limit;
-        if let Some(timeout) = node.step.timeout {
+        if let Some(timeout) = timeout {
             let own = Instant::now() + timeout;
             self.limit = Some(limit.map_or(own, |limit| limit.min(own)));
         }
@@ -55,7 +55,7 @@ impl Run<'_> {
             // A box, as composite actions use each other.
             let (outcome, outputs) =
                 Box::pin(self.main(&step, prepared, &mut within, reporter)).await;
-            self.finish(&step, outcome, &outputs, &mut within);
+            self.finish(&step, outcome, &outputs, &mut within, reporter);
         }
 
         let mut outputs = Env::new();
@@ -110,7 +110,9 @@ impl Run<'_> {
             }
         }
         // `continue-on-error` of the step covers what its action runs.
-        if node.step.continue_on_error && self.outcome == Outcome::Failure {
+        if self.outcome == Outcome::Failure
+            && state.conclusion(node.step, self.outcome, reporter) == Outcome::Success
+        {
             self.outcome = before;
         }
         let steps = state.leave(within);
