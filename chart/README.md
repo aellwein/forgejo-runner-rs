@@ -1,5 +1,7 @@
 # forgejo-runner-rs Helm chart
 
+[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/forgejo-runner-rs)](https://artifacthub.io/packages/helm/forgejo-runner-rs/forgejo-runner-rs)
+
 Runs [forgejo-runner-rs](https://github.com/aellwein/forgejo-runner-rs), a Forgejo Actions runner written in Rust,
 on Kubernetes 1.29 or later, with Docker or Podman next to it. The chart is published with every release.
 
