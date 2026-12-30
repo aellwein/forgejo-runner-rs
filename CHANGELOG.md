@@ -7,6 +7,7 @@ runner: its configuration, and what it does with a workflow. The library in the 
 
 ### Added
 
+- The shells `pwsh`, `powershell`, `python` and `node`, and commands of your own with `{0}` for the script.
 - `FORGEJO_RUNNER_ENV_<NAME>` gives every job the variable `<NAME>`.
 - The `case` function in expressions. It keeps the type of the value it chooses, as GitHub does; Forgejo Runner
   turns it into text.

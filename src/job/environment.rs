@@ -29,7 +29,7 @@ use crate::{
     commands,
     engine::{Command, Engine, EngineError, Exec, Image, NetworkOf, Share, Spec},
     process::{Process, Program},
-    workflow::{Env, Shell},
+    workflow::Env,
 };
 
 /// How often it is asked whether a command in a container has ended.
@@ -384,20 +384,10 @@ impl Container {
     }
 
     async fn exec(&self, program: Program<'_>, directory: &Path, env: &Env) -> io::Result<Running> {
-        let bash = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"];
-        let (command, file): (&[&str], _) = match program {
-            Program::Script { shell, file } => {
-                let shell: &[&str] = match shell {
-                    Shell::Bash => &bash,
-                    Shell::Default if self.has_bash => &bash,
-                    Shell::Default | Shell::Sh => &["sh", "-e"],
-                };
-                (shell, file)
-            }
-            Program::Node { file } => (&["node"], file),
+        let arguments = match program {
+            Program::Script { shell, file } => shell.command(file, self.has_bash),
+            Program::Node { file } => vec!["node".to_owned(), file.display().to_string()],
         };
-        let mut arguments: Vec<String> = command.iter().map(|&part| part.to_owned()).collect();
-        arguments.push(file.display().to_string());
         let directory = directory.display().to_string();
         let command = Command {
             arguments: &arguments,

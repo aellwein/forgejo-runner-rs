@@ -90,8 +90,8 @@ pub(super) async fn run(
     let step = call.step();
     let mut env = call.env;
     let workspace = place.directories.workspace();
-    let script_file = place.directories.script(&call.id);
     let end = async {
+        let script_file;
         files.create(&mut env, &place.environment).await?;
         let script = Script {
             deadline: call.limit,
@@ -104,9 +104,13 @@ pub(super) async fn run(
                 shell,
                 working_directory,
             } => {
-                place.environment.write(&script_file, text).await?;
+                script_file = place.directories.script(&call.id, shell.extension());
+                place
+                    .environment
+                    .write(&script_file, &shell.script(text))
+                    .await?;
                 let program = Program::Script {
-                    shell: *shell,
+                    shell,
                     file: &script_file,
                 };
                 let directory = match working_directory {

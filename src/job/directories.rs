@@ -60,8 +60,8 @@ impl Directories {
     }
 
     /// Where the script of the step `id` is written.
-    pub(super) fn script(&self, id: &str) -> PathBuf {
-        self.root.join(format!("step-{id}"))
+    pub(super) fn script(&self, id: &str, extension: &str) -> PathBuf {
+        self.root.join(format!("step-{id}{extension}"))
     }
 
     pub(super) fn files(&self, id: &str) -> StepFiles {

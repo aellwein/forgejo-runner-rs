@@ -9,6 +9,7 @@ mod call;
 mod container;
 mod deferred;
 mod service;
+mod shell;
 mod strategy;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -23,6 +24,7 @@ pub use self::{
     container::JobContainer,
     deferred::{Deferred, Variables},
     service::Service,
+    shell::Shell,
     strategy::Strategy,
 };
 use self::{
@@ -33,14 +35,6 @@ use self::{
 };
 
 pub type Env = BTreeMap<String, String>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shell {
-    /// `bash` if there is one, `sh` otherwise.
-    Default,
-    Bash,
-    Sh,
-}
 
 /// What a step does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,9 +206,8 @@ impl Step {
                 }
                 let shell = match step.shell.as_deref().or(shell) {
                     None => Shell::Default,
-                    Some("bash") => Shell::Bash,
-                    Some("sh") => Shell::Sh,
-                    Some(other) => return Err(unsupported(&format!("the shell {other:?}"))),
+                    Some(written) => Shell::parse(written)
+                        .ok_or_else(|| unsupported(&format!("the shell {written:?}")))?,
                 };
                 let working_directory = step
                     .working_directory
@@ -491,7 +484,7 @@ jobs: { test: { runs-on: a, steps: [{ run: x }] } }",
             "    runs-on: a\n    steps: [{ uses: a/b@v1, run: x }]",
             "    runs-on: a\n    steps: [{ uses: a/b@v1, shell: sh }]",
             "    runs-on: a\n    steps: [{ run: x, with: { a: b } }]",
-            "    runs-on: a\n    steps: [{ run: x, shell: python }]",
+            "    runs-on: a\n    steps: [{ run: x, shell: cmd }]",
         ] {
             assert!(
                 matches!(parse(job), Err(WorkflowError::Unsupported(_))),
