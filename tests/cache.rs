@@ -7,7 +7,7 @@
 use std::{env, fs, path::PathBuf, process};
 
 use forgejo_runner::{
-    cache::{Cache, Lease, Options, Scope},
+    cache::{Cache, Lease, Options, RunsOn, Scope},
     tls,
 };
 use reqwest::{Client, Method, StatusCode, header};
@@ -32,7 +32,7 @@ async fn start(name: &str, size: u64, host: Option<&str>) -> Cache {
         size,
         host: host.map(str::to_owned),
     };
-    Cache::start(&options, false).await.unwrap()
+    Cache::start(&options, RunsOn::Host).await.unwrap()
 }
 
 fn lease(cache: &Cache) -> Lease {
@@ -40,7 +40,7 @@ fn lease(cache: &Cache) -> Lease {
         repository: "o/r".to_owned(),
         isolation: None,
     };
-    cache.lease(scope, false).unwrap()
+    cache.lease(scope, RunsOn::Host).unwrap()
 }
 
 fn client() -> Client {
@@ -145,7 +145,7 @@ async fn tells_jobs_the_address_it_is_given() {
         isolation: None,
     };
 
-    let lease = cache.lease(scope, true).unwrap();
+    let lease = cache.lease(scope, RunsOn::Container).unwrap();
 
     assert!(lease.url().starts_with("http://runner.example.org:"));
 }
@@ -200,7 +200,7 @@ async fn copes_with_files_that_fail_and_jobs_that_leave() {
         size,
         host: None,
     };
-    let cache = Cache::start(&options, false).await.unwrap();
+    let cache = Cache::start(&options, RunsOn::Host).await.unwrap();
     let lease = lease(&cache);
     let url = lease.url();
     let add = async |key: &str, content: Vec<u8>| {
@@ -252,6 +252,6 @@ async fn goes_without_a_cache_that_is_off_or_cannot_start() {
         host: None,
     };
 
-    assert!(Cache::optional(None, false).await.is_none());
-    assert!(Cache::optional(Some(&broken), false).await.is_none());
+    assert!(Cache::optional(None, RunsOn::Host).await.is_none());
+    assert!(Cache::optional(Some(&broken), RunsOn::Host).await.is_none());
 }

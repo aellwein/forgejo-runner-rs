@@ -61,10 +61,9 @@ fn wanted(service: &Service, scope: &Scope<'_>) -> Result<Option<Wanted>, String
     if image.is_empty() {
         return Ok(None);
     }
-    let mut env = BTreeMap::new();
-    for (name, value) in &service.env {
-        env.insert(name.clone(), text(value)?);
-    }
+    let env = scope
+        .interpolate_values(&service.env)
+        .map_err(|error| error.to_string())?;
     let mut ports = Vec::new();
     for port in &service.ports {
         let port = text(port)?.parse::<Port>();
@@ -195,7 +194,7 @@ impl Services {
                     })
                     .collect());
             }
-            let patience = state.check.map(|check| check.patience).unwrap_or_default();
+            let patience = state.check.map_or_default(|check| check.patience);
             if started.elapsed() > patience {
                 return Err("did not become healthy".to_owned());
             }

@@ -8,11 +8,16 @@ use std::{net::IpAddr, str::FromStr};
 
 use thiserror::Error;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    Tcp,
+    Udp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Port {
     pub container: u16,
-    /// `udp` or `tcp`.
-    pub udp: bool,
+    pub protocol: Protocol,
     /// The address of the machine that listens, all of them by default.
     pub address: Option<IpAddr>,
     /// The port of the machine, one that is free by default.
@@ -27,7 +32,10 @@ impl Port {
     /// The name of the port of the container, as the engine writes it.
     #[must_use]
     pub fn key(&self) -> String {
-        let protocol = if self.udp { "udp" } else { "tcp" };
+        let protocol = match self.protocol {
+            Protocol::Tcp => "tcp",
+            Protocol::Udp => "udp",
+        };
         format!("{}/{protocol}", self.container)
     }
 }
@@ -39,9 +47,10 @@ impl FromStr for Port {
     fn from_str(text: &str) -> Result<Self, PortError> {
         let wrong = || PortError(text.to_owned());
         let number = |text: &str| text.parse::<u16>().ok().filter(|&port| port > 0);
-        let (ports, udp) = match text.split_once('/') {
-            None | Some((_, "tcp")) => (text.split('/').next().unwrap_or(text), false),
-            Some((ports, "udp")) => (ports, true),
+        let (ports, protocol) = match text.split_once('/') {
+            None => (text, Protocol::Tcp),
+            Some((ports, "tcp")) => (ports, Protocol::Tcp),
+            Some((ports, "udp")) => (ports, Protocol::Udp),
             Some(_) => return Err(wrong()),
         };
         let (rest, container) = match ports.rsplit_once(':') {
@@ -62,7 +71,7 @@ impl FromStr for Port {
         };
         Ok(Self {
             container: number(container).ok_or_else(wrong)?,
-            udp,
+            protocol,
             address,
             host,
         })

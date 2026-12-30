@@ -4,7 +4,7 @@
 
 //! Networks in which containers find each other by name.
 
-use hyper::{Method, StatusCode};
+use hyper::Method;
 use serde_json::json;
 
 use super::{Engine, EngineError};
@@ -28,10 +28,7 @@ impl Engine {
     pub async fn remove_network(&self, name: &str) -> Result<(), EngineError> {
         let path = format!("/networks/{name}");
         match self.call(Method::DELETE, &path, None).await {
-            Err(EngineError::Refused {
-                status: StatusCode::NOT_FOUND,
-                ..
-            }) => Ok(()),
+            Err(error) if error.is_not_found() => Ok(()),
             answer => answer.map(drop),
         }
     }

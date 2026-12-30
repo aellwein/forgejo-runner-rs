@@ -97,7 +97,7 @@ pub(super) async fn each_line(
         let complete = match body.frame().await {
             Some(frame) => {
                 let data = frame?.into_data();
-                data.map(|data| lines.push(&data)).unwrap_or_default()
+                data.map_or_default(|data| lines.push(&data))
             }
             None => {
                 ended = true;

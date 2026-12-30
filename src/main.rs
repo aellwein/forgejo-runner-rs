@@ -10,8 +10,14 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use forgejo_runner::{
-    cache::Cache, client::Client, config::Config, init, job::Settings, label::Backend,
-    poll::Poller, proto::runner::DeclareRequest,
+    cache::{Cache, RunsOn},
+    client::Client,
+    config::Config,
+    init,
+    job::Settings,
+    label::Backend,
+    poll::Poller,
+    proto::runner::DeclareRequest,
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -110,7 +116,12 @@ async fn serve() -> Result<()> {
             "the container engine is reached without TLS, so that anything on this machine can use it"
         );
     }
-    let cache = Cache::optional(config.cache.as_ref(), needs_engine).await;
+    let runs_on = if needs_engine {
+        RunsOn::Container
+    } else {
+        RunsOn::Host
+    };
+    let cache = Cache::optional(config.cache.as_ref(), runs_on).await;
     let settings = Settings {
         cache,
         server: config.url.clone(),

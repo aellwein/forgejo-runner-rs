@@ -32,7 +32,7 @@ pub use self::{
     build::{Build, Building},
     health::{Check, Health},
     inspect::State,
-    port::{Port, PortError},
+    port::{Port, PortError, Protocol},
     spec::{NetworkOf, Share, Spec},
     tls::{Tls, TlsError},
 };
@@ -66,6 +66,26 @@ pub enum EngineError {
     TooLarge,
     #[error("the container engine did not answer in time")]
     Timeout,
+}
+
+impl EngineError {
+    /// Whether the engine does not have what was asked for.
+    fn is_not_found(&self) -> bool {
+        matches!(
+            self,
+            Self::Refused {
+                status: StatusCode::NOT_FOUND,
+                ..
+            }
+        )
+    }
+}
+
+/// Gives up on `work` if it takes longer than a call may.
+async fn within<T>(work: impl Future<Output = Result<T, EngineError>>) -> Result<T, EngineError> {
+    time::timeout(TIMEOUT, work)
+        .await
+        .map_err(|_| EngineError::Timeout)?
 }
 
 /// What an image sets for its containers.
@@ -197,12 +217,11 @@ impl Engine {
         body: Option<&Value>,
     ) -> Result<Bytes, EngineError> {
         let body = body.map(|body| ("application/json", Bytes::from(body.to_string())));
-        time::timeout(TIMEOUT, async {
+        within(async {
             let answer = self.send(method, path, body).await?;
             http::collect(answer, LARGEST_FILE).await
         })
         .await
-        .map_err(|_| EngineError::Timeout)?
     }
 
     /// # Errors
@@ -234,10 +253,7 @@ impl Engine {
             .call(Method::GET, &format!("/images/{image}/json"), None)
             .await;
         let body = match body {
-            Err(EngineError::Refused {
-                status: StatusCode::NOT_FOUND,
-                ..
-            }) => return Ok(None),
+            Err(error) if error.is_not_found() => return Ok(None),
             body => body?,
         };
         let inspect: Inspect = serde_json::from_slice(&body)?;
@@ -297,9 +313,7 @@ impl Engine {
     /// Fails if the engine cannot give it.
     pub async fn logs(&self, container: &str) -> Result<mpsc::Receiver<String>, EngineError> {
         let path = format!("/containers/{container}/logs?follow=true&stdout=true&stderr=true");
-        let answer = time::timeout(TIMEOUT, self.send(Method::GET, &path, None))
-            .await
-            .map_err(|_| EngineError::Timeout)??;
+        let answer = within(self.send(Method::GET, &path, None)).await?;
         Ok(output::lines_of(answer))
     }
 
@@ -359,10 +373,7 @@ impl Engine {
     pub async fn remove(&self, container: &str) -> Result<(), EngineError> {
         let path = format!("/containers/{container}?force=true&v=true");
         match self.call(Method::DELETE, &path, None).await {
-            Err(EngineError::Refused {
-                status: StatusCode::NOT_FOUND,
-                ..
-            }) => Ok(()),
+            Err(error) if error.is_not_found() => Ok(()),
             answer => answer.map(drop),
         }
     }
@@ -373,11 +384,7 @@ impl Engine {
     ///
     /// Fails if the command cannot be started.
     pub async fn exec(&self, container: &str, command: &Command<'_>) -> Result<Exec, EngineError> {
-        let env: Vec<String> = command
-            .env
-            .iter()
-            .map(|(name, value)| format!("{name}={value}"))
-            .collect();
+        let env = spec::env_lines(command.env);
         let mut body = json!({
             "Cmd": command.arguments,
             "Env": env,
@@ -396,16 +403,12 @@ impl Engine {
 
         let start = json!({ "Detach": false, "Tty": false });
         let start = Bytes::from(start.to_string());
-        let answer = time::timeout(
-            TIMEOUT,
-            self.send(
-                Method::POST,
-                &format!("/exec/{id}/start"),
-                Some(("application/json", start)),
-            ),
-        )
-        .await
-        .map_err(|_| EngineError::Timeout)??;
+        let answer = within(self.send(
+            Method::POST,
+            &format!("/exec/{id}/start"),
+            Some(("application/json", start)),
+        ))
+        .await?;
         Ok(Exec {
             id,
             output: output::lines_of(answer),
@@ -428,10 +431,7 @@ impl Engine {
             .call(Method::GET, &format!("/exec/{exec}/json"), None)
             .await?;
         let inspect: Inspect = serde_json::from_slice(&body)?;
-        Ok(match inspect.exit_code {
-            Some(code) if !inspect.running => Some(code),
-            _ => None,
-        })
+        Ok(inspect.exit_code.filter(|_| !inspect.running))
     }
 
     /// Writes a file into an existing directory of a container.
@@ -467,12 +467,11 @@ impl Engine {
             query(&[("path", &directory.to_string_lossy())])
         );
         let body = ("application/x-tar", archive);
-        time::timeout(TIMEOUT, async {
+        within(async {
             let answer = self.send(Method::PUT, &path, Some(body)).await?;
             http::collect(answer, LARGEST_FILE).await
         })
-        .await
-        .map_err(|_| EngineError::Timeout)??;
+        .await?;
         Ok(())
     }
 
@@ -492,10 +491,7 @@ impl Engine {
             query(&[("path", &path)])
         );
         match self.call(Method::GET, &path, None).await {
-            Err(EngineError::Refused {
-                status: StatusCode::NOT_FOUND,
-                ..
-            }) => Ok(None),
+            Err(error) if error.is_not_found() => Ok(None),
             body => Ok(Some(archive::unpack(&body?)?)),
         }
     }

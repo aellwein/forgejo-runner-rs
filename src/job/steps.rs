@@ -315,18 +315,20 @@ impl Run<'_> {
         };
         let name = if phase == Phase::Pre { "Pre" } else { "Post" };
         let outcome = match prepared {
-            Ok(Prepared { env, work }) => {
+            Ok(Prepared { env, work }) => match work {
                 // Its steps count for themselves.
-                if let Work::Composite(action) = work {
+                Work::Composite(action) => {
                     self.composite_around(node, phase, action, env, state, reporter)
                         .await;
                     return;
                 }
-                // Else it is a program: an action that was not read has no `used` to get here.
-                let Work::Program(code) = work else { return };
-                reporter.log(format!("{name} {}", used.uses));
-                self.program(node, code, env, state, reporter).await.0
-            }
+                Work::Program(code) => {
+                    reporter.log(format!("{name} {}", used.uses));
+                    self.program(node, code, env, state, reporter).await.0
+                }
+                // An action that was not read has no `used` to get here.
+                Work::Local(_) => return,
+            },
             Err(error) => {
                 reporter.log(format!("{name} {}", used.uses));
                 reporter.log(format!("Cannot run it: {error}"));
@@ -344,17 +346,16 @@ impl Run<'_> {
         state: &mut State,
         reporter: &mut Reporter<'_>,
     ) -> (Outcome, Env) {
-        let mut limit = if self.cancelled || Instant::now() >= self.deadline {
+        let limit = if self.cancelled || Instant::now() >= self.deadline {
             Instant::now() + CLEANUP
         } else {
             self.deadline
         };
-        if let Some(composite) = self.limit {
-            limit = limit.min(composite);
-        }
-        if let Some(timeout) = node.step.timeout {
-            limit = limit.min(Instant::now() + timeout);
-        }
+        let timeout = node.step.timeout.map(|timeout| Instant::now() + timeout);
+        let limit = [self.limit, timeout]
+            .into_iter()
+            .flatten()
+            .fold(limit, Ord::min);
         let call = Call {
             id: node.id.clone(),
             code,

@@ -4,11 +4,12 @@
 
 //! The files through which a step talks to the runner.
 
-use crate::{commands::parse_env, job::environment::Environment, workflow::Env};
 use std::{
     io,
     path::{Path, PathBuf},
 };
+
+use crate::{commands::parse_env, job::environment::Environment, workflow::Env};
 
 pub(super) struct StepFiles {
     env: PathBuf,

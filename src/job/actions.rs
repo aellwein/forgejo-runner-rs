@@ -180,21 +180,21 @@ impl<'a> Bring<'a> {
         }
         let mut directory = self.directories.workspace();
         directory.extend(path.split('/').filter(|part| !part.is_empty()));
-        let mut text = String::new();
+        let mut found = None;
         for name in ["action.yml", "action.yaml"] {
-            if text.is_empty() {
-                text = self
-                    .environment
-                    .read(&directory.join(name))
-                    .await
-                    .map_err(|error| cannot(describe(&error)))?;
+            let text = self
+                .environment
+                .read(&directory.join(name))
+                .await
+                .map_err(|error| cannot(describe(&error)))?;
+            if !text.is_empty() {
+                found = Some(text);
+                break;
             }
         }
-        if text.is_empty() {
-            return Err(cannot(
-                "there is no `action.yml`; was the repository checked out?".to_owned(),
-            ));
-        }
+        let text = found.ok_or_else(|| {
+            cannot("there is no `action.yml`; was the repository checked out?".to_owned())
+        })?;
         let manifest = Manifest::parse(&text).map_err(|error| cannot(describe(&error)))?;
         let steps = self.composed(&manifest, id, depth).await?;
         Ok(Used {
