@@ -315,20 +315,18 @@ impl Run<'_> {
         };
         let name = if phase == Phase::Pre { "Pre" } else { "Post" };
         let outcome = match prepared {
-            Ok(Prepared { env, work }) => match work {
+            Ok(Prepared { env, work }) => {
                 // Its steps count for themselves.
-                Work::Composite(action) => {
+                if let Work::Composite(action) = work {
                     self.composite_around(node, phase, action, env, state, reporter)
                         .await;
                     return;
                 }
-                Work::Program(code) => {
-                    reporter.log(format!("{name} {}", used.uses));
-                    self.program(node, code, env, state, reporter).await.0
-                }
-                // An action that was not read has no `used` to get here.
-                Work::Local(_) => return,
-            },
+                // Else it is a program: an action that was not read has no `used` to get here.
+                let Work::Program(code) = work else { return };
+                reporter.log(format!("{name} {}", used.uses));
+                self.program(node, code, env, state, reporter).await.0
+            }
             Err(error) => {
                 reporter.log(format!("{name} {}", used.uses));
                 reporter.log(format!("Cannot run it: {error}"));

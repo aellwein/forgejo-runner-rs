@@ -173,6 +173,11 @@ async fn refuses_services_it_cannot_start() {
             "the context `jobs` is not available",
         ),
         (
+            "service-variable",
+            "{ image: a, env: { A: '${{ jobs.a }}' } }",
+            "the context `jobs` is not available",
+        ),
+        (
             "service-engine",
             "{ image: a }",
             "cannot connect to the container engine",
