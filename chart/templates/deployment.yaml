@@ -1,0 +1,204 @@
+{{- $engine := include "forgejo-runner-rs.engine" . }}
+{{- $socket := "unix:///run/engine/engine.sock" }}
+{{- $work := "/var/lib/forgejo-runner/work" }}
+{{- $storage := ternary "/var/lib/docker" "/var/lib/containers" (eq $engine "docker") }}
+{{- $secret := required "existingSecret is required: the name of your secret with the UUID and token of the runner" .Values.existingSecret }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "forgejo-runner-rs.fullname" . }}
+  labels:
+    {{- include "forgejo-runner-rs.labels" . | nindent 4 }}
+spec:
+  # Two pods would share one registration.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "forgejo-runner-rs.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "forgejo-runner-rs.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      # Jobs get no access to the API of the cluster.
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ add .Values.shutdownTimeoutSeconds .Values.cleanupSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      initContainers:
+        # A native sidecar: it starts before the runner and stops after it, so that running jobs can end.
+        - name: engine
+          {{- include "forgejo-runner-rs.engineImage" . | nindent 10 }}
+          restartPolicy: Always
+          {{- if eq $engine "docker" }}
+          # The classic image store: with the one of containerd, `image prune` breaks a pull that is running.
+          args: ["dockerd", "--host={{ $socket }}", "--feature=containerd-snapshotter=false"]
+          env:
+            # The socket stays within the pod, so no TCP port and no certificates.
+            - name: DOCKER_TLS_CERTDIR
+              value: ""
+          {{- else }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              rm -f /run/engine/engine.sock
+              exec podman system service --time=0 {{ $socket }}
+          {{- end }}
+          startupProbe:
+            exec:
+              command: ["test", "-S", "/run/engine/engine.sock"]
+            periodSeconds: 1
+            failureThreshold: 60
+          securityContext:
+            {{- toYaml .Values.engine.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: engine
+              mountPath: /run/engine
+            - name: work
+              mountPath: {{ $work }}
+            - name: storage
+              mountPath: {{ $storage }}
+          {{- with .Values.engine.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      containers:
+        - name: runner
+          {{- if .Values.image.hash }}
+          image: "{{ .Values.image.repository }}@{{ .Values.image.hash }}"
+          {{- else }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          {{- end }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: FORGEJO_INSTANCE_URL
+              value: {{ required "instanceUrl is required: the URL of your Forgejo instance" .Values.instanceUrl | quote }}
+            - name: FORGEJO_RUNNER_UUID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ .Values.secretKeys.uuid }}
+            # A file, so that the token is not in the environment of the runner.
+            - name: FORGEJO_RUNNER_TOKEN_FILE
+              value: /run/secrets/forgejo-runner/token
+            - name: FORGEJO_RUNNER_LABELS
+              value: {{ join "," .Values.labels | quote }}
+            - name: FORGEJO_RUNNER_CAPACITY
+              value: {{ .Values.capacity | quote }}
+            - name: FORGEJO_RUNNER_SHUTDOWN_TIMEOUT
+              value: {{ .Values.shutdownTimeoutSeconds | int64 | quote }}
+            - name: FORGEJO_RUNNER_DOCKER_HOST
+              value: {{ $socket }}
+            - name: FORGEJO_RUNNER_WORK_DIR
+              value: {{ $work }}
+            - name: FORGEJO_RUNNER_CACHE_DIR
+              value: /var/cache/forgejo-runner
+            - name: FORGEJO_RUNNER_CACHE_SIZE
+              value: {{ .Values.cache.sizeMiB | int64 | quote }}
+            - name: RUST_LOG
+              value: {{ .Values.logLevel | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: token
+              mountPath: /run/secrets/forgejo-runner
+              readOnly: true
+            - name: engine
+              mountPath: /run/engine
+            - name: work
+              mountPath: {{ $work }}
+            - name: cache
+              mountPath: /var/cache/forgejo-runner
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        {{- if .Values.engine.prune.enabled }}
+        - name: prune
+          {{- include "forgejo-runner-rs.engineImage" . | nindent 10 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              # The first process ignores SIGTERM unless it asks for it, and would hold up the pod.
+              trap 'exit 0' TERM
+              while true; do
+                sleep {{ .Values.engine.prune.interval }} & wait $!
+                {{ ternary "docker -H" "podman --url" (eq $engine "docker") }} {{ $socket }} image prune --all --force --filter until={{ .Values.engine.prune.olderThan }}
+                {{- if eq $engine "docker" }}
+                docker -H {{ $socket }} builder prune --force --filter until={{ .Values.engine.prune.olderThan }}
+                {{- end }}
+              done
+          volumeMounts:
+            - name: engine
+              mountPath: /run/engine
+          {{- with .Values.engine.prune.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        {{- end }}
+      volumes:
+        - name: engine
+          emptyDir: {}
+        - name: work
+          emptyDir:
+            sizeLimit: {{ .Values.work.sizeLimit }}
+        - name: storage
+          {{- if .Values.engine.storage.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.engine.storage.existingClaim }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ .Values.engine.storage.sizeLimit }}
+          {{- end }}
+        - name: token
+          secret:
+            secretName: {{ $secret }}
+            defaultMode: 0400
+            items:
+              - key: {{ .Values.secretKeys.token }}
+                path: token
+        - name: cache
+          {{- if .Values.cache.persistence.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.cache.persistence.existingClaim }}
+          {{- else if .Values.cache.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "forgejo-runner-rs.fullname" . }}-cache
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

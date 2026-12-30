@@ -27,7 +27,12 @@ the [roadmap](#roadmap). A job that needs them fails and says why.
 ## Installation
 
 [The deployment guide](docs/deployment.md) shows how to run the runner with Docker or Podman, on a
-machine or in Kubernetes.
+machine or in Kubernetes. For Kubernetes there is a [Helm chart](chart/README.md):
+
+```bash
+helm install runner oci://ghcr.io/aellwein/forgejo-runner-rs/forgejo-runner-rs --version <version> \
+  --set instanceUrl=https://forgejo.example.org --set existingSecret=<secret with uuid and token>
+```
 
 The binary comes with the container image below, or is built from crates.io, on Linux with Rust 1.101 or
 later:
@@ -59,7 +64,7 @@ A release is made from `main`:
    [CHANGELOG.md](CHANGELOG.md).
 2. Once that is merged, push a signed tag of the same name, such as `git tag -s 1.0.0`.
 3. The release workflow checks the tag, builds and signs the crate and the image, and waits for approval
-   in the `crates-io` environment before it publishes to crates.io.
+   in the `crates-io` environment before it publishes to crates.io and the Helm chart.
 4. Look at the draft of the GitHub release and publish it.
 
 ## Configuration
@@ -291,6 +296,7 @@ amd64 and arm64 only:
 
 Releases:
 
+- [x] A signed Helm chart, published to an OCI registry
 - [x] Publishing to crates.io, with approval
 
 ## Development
