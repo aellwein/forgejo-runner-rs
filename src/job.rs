@@ -10,6 +10,7 @@ mod container;
 mod directories;
 mod docker;
 mod environment;
+mod extras;
 mod files;
 mod hashing;
 mod options;
@@ -38,7 +39,8 @@ use uuid::Uuid;
 use self::{
     actions::{Bring, Used},
     directories::Directories,
-    environment::{Container, Environment, describe},
+    environment::{Boxed, Container, Environment, describe},
+    extras::Granted,
     services::Services,
     state::State,
 };
@@ -51,6 +53,7 @@ use crate::{
     label::{Backend, Label},
     proto::runner::Task,
     report::{Outcome, Reporter},
+    volumes::AllowedVolumes,
     workflow::{Env, Job},
 };
 
@@ -70,6 +73,8 @@ pub struct Settings {
     pub timeout: Duration,
     /// The variables that every job gets. Those of the runner and of the workflow override them.
     pub job_env: Env,
+    /// What the containers of workflows may mount.
+    pub valid_volumes: AllowedVolumes,
     /// How often the log and the state of a running task are sent.
     pub report_interval: Duration,
     /// The socket of the container engine.
@@ -136,8 +141,12 @@ pub async fn run(
         deadline: Instant::now() + timeout,
         report_interval: settings.report_interval,
     };
-    let (backend, container_env) = match container::choose(job.container.as_ref(), backend, &scope)
-    {
+    let allowed = &settings.valid_volumes;
+    let container::Chosen {
+        backend,
+        env: container_env,
+        granted,
+    } = match container::choose(job.container.as_ref(), backend, &scope, allowed) {
         Ok(chosen) => chosen,
         Err(problem) => {
             reporter.log(format!("Cannot run this job: {problem}."));
@@ -145,13 +154,16 @@ pub async fn run(
         }
     };
     let engine = settings.engine.clone();
-    let services = match Services::new(engine, &name, &job.services, &scope) {
+    let services = match Services::new(engine, &name, &job.services, &scope, allowed) {
         Ok(services) => services,
         Err(problem) => {
             reporter.log(format!("Cannot run this job: {problem}."));
             return Outcome::Failure;
         }
     };
+    for note in granted.notes.iter().chain(services.notes()) {
+        reporter.log(note.as_str());
+    }
     let outcome = match start_services(&services, limits, reporter).await {
         Ok(running) => {
             contexts.insert("job".to_owned(), json!({ "services": running }));
@@ -161,6 +173,7 @@ pub async fn run(
                 name: &name,
                 network: services.network(),
                 env: &container_env,
+                granted: &granted,
                 slot,
             };
             run_with_services(settings, limits, &job, backend, facts, contexts, reporter).await
@@ -208,6 +221,8 @@ struct Facts<'a> {
     network: Option<&'a str>,
     /// The environment of the container of the job.
     env: &'a Env,
+    /// What else that container gets.
+    granted: &'a Granted,
     slot: usize,
 }
 
@@ -227,6 +242,7 @@ async fn run_with_services(
         name,
         network,
         env,
+        granted,
         slot,
     } = facts;
     let runs_on = match backend {
@@ -248,6 +264,7 @@ async fn run_with_services(
                 platform,
                 network,
                 env,
+                granted,
             };
             match start_container(settings, limits, wanted, reporter).await {
                 Ok(container) => {
@@ -401,37 +418,27 @@ async fn follow<T>(
     ended
 }
 
-/// The container that a job is to run in.
-#[derive(Clone, Copy)]
-struct Boxed<'a> {
-    name: &'a str,
-    root: &'a Path,
-    image: &'a str,
-    platform: Option<&'a str>,
-    network: Option<&'a str>,
-    env: &'a Env,
-}
-
 /// Starts the container of a job.
 async fn start_container(
     settings: &Settings,
     limits: Limits,
-    Boxed {
-        name,
-        root,
-        image,
-        platform,
-        network,
-        env,
-    }: Boxed<'_>,
+    wanted: Boxed<'_>,
     reporter: &mut Reporter<'_>,
 ) -> Result<Container, Outcome> {
+    let Boxed {
+        name,
+        image,
+        platform,
+        granted,
+        ..
+    } = wanted;
     reporter.log(format!("Starting a container from {image}"));
     let engine = settings.engine.clone();
     let (said, mut progress) = mpsc::channel(PROGRESS);
     let start = async {
-        Container::image(&engine, image, platform, Some(&said)).await?;
-        Container::start(engine.clone(), name, root, image, platform, network, env).await
+        let credentials = granted.credentials.as_ref();
+        Container::image(&engine, image, platform, credentials, Some(&said)).await?;
+        Container::start(engine.clone(), wanted).await
     };
     let waiting = Waiting::for_the_job("starting the container");
     let outcome = match follow(start, &mut progress, limits, waiting, reporter).await {

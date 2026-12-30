@@ -129,6 +129,7 @@ async fn serve() -> Result<()> {
         work_dir: config.work_dir,
         timeout: config.timeout,
         job_env: config.job_env,
+        valid_volumes: config.valid_volumes,
         report_interval: Duration::from_secs(1),
         engine: config.engine,
         runner: config.uuid,

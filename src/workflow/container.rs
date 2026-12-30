@@ -19,6 +19,20 @@ pub struct JobContainer {
     /// An empty one stands for no container.
     pub image: String,
     pub env: Env,
+    pub access: Access,
+}
+
+/// What a container may ask of the engine and of a registry.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+pub struct Access {
+    #[serde(default)]
+    pub volumes: Vec<String>,
+    /// Options as of `docker create`.
+    #[serde(default)]
+    pub options: String,
+    /// The `username` and `password` of the registry of the image.
+    #[serde(default)]
+    pub credentials: Option<Env>,
 }
 
 /// Written as the name of the image, or with more about it.
@@ -58,6 +72,15 @@ pub(super) struct Described {
     image: String,
     #[serde(default)]
     env: Env,
+    #[serde(default)]
+    volumes: Vec<String>,
+    #[serde(default)]
+    options: String,
+    #[serde(default)]
+    credentials: Option<Env>,
+    /// Steps reach the container through the engine, so there is nothing to publish.
+    #[serde(default, rename = "ports")]
+    _ports: Option<IgnoredAny>,
     #[serde(flatten)]
     other: BTreeMap<String, IgnoredAny>,
 }
@@ -68,10 +91,19 @@ impl RawContainer {
             Self::Image(image) => Ok(JobContainer {
                 image,
                 env: Env::new(),
+                access: Access::default(),
             }),
-            Self::Described(Described { image, env, other }) => {
-                refuse_keys("container", &other)?;
-                Ok(JobContainer { image, env })
+            Self::Described(described) => {
+                refuse_keys("container", &described.other)?;
+                Ok(JobContainer {
+                    image: described.image,
+                    env: described.env,
+                    access: Access {
+                        volumes: described.volumes,
+                        options: described.options,
+                        credentials: described.credentials,
+                    },
+                })
             }
         }
     }
@@ -113,15 +145,20 @@ mod tests {
     }
 
     #[test]
+    fn reads_what_it_asks_of_the_engine() {
+        let described = read(
+            "{ image: a, volumes: [a:/b], ports: [80], options: --cpus 1, \
+             credentials: { username: u, password: p } }",
+        )
+        .unwrap();
+        assert_eq!(described.access.volumes, ["a:/b"]);
+        assert_eq!(described.access.options, "--cpus 1");
+        assert_eq!(described.access.credentials.unwrap()["username"], "u");
+    }
+
+    #[test]
     fn refuses_what_it_does_not_do() {
-        for key in [
-            "options: -v /:/host",
-            "volumes: [a]",
-            "ports: [80]",
-            "credentials: {}",
-        ] {
-            let read = read(&format!("{{ image: a, {key} }}"));
-            assert!(matches!(read, Err(WorkflowError::Unsupported(_))), "{key}");
-        }
+        let read = read("{ image: a, entrypoint: x }");
+        assert!(matches!(read, Err(WorkflowError::Unsupported(_))));
     }
 }

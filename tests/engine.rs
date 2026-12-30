@@ -15,7 +15,9 @@ use std::{
 };
 
 use bytes::Bytes;
-use forgejo_runner::engine::{Address, Build, Command, Engine, EngineError, Exec, Share, Spec};
+use forgejo_runner::engine::{
+    Address, Build, Command, Credentials, Engine, EngineError, Exec, Share, Spec,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixListener,
@@ -48,6 +50,7 @@ fn spec<'a>(image: &'a str, entrypoint: &'a [String]) -> Spec<'a> {
         network: None,
         ports: &[],
         health: None,
+        extras: None,
     }
 }
 
@@ -79,7 +82,7 @@ async fn runs_commands_and_moves_files() {
         return;
     };
     engine.ping().await.unwrap();
-    engine.pull(IMAGE, None, None).await.unwrap();
+    engine.pull(IMAGE, None, None, None).await.unwrap();
     let image = engine.image(IMAGE).await.unwrap().unwrap();
     assert!(image.env.iter().any(|line| line.starts_with("PATH=")));
 
@@ -134,7 +137,12 @@ async fn tells_what_is_wrong() {
         return;
     };
     assert_eq!(engine.image("forgejo-runner-none:1").await.unwrap(), None);
-    assert!(engine.pull("localhost:1/none:1", None, None).await.is_err());
+    assert!(
+        engine
+            .pull("localhost:1/none:1", None, None, None)
+            .await
+            .is_err()
+    );
     assert!(matches!(
         engine.start("forgejo-runner-none").await,
         Err(EngineError::Refused { .. })
@@ -184,7 +192,7 @@ async fn reports_the_error_of_a_pull() {
     let mut fake = fake_engine("pull", "200 OK", answer);
 
     let error = Engine::new(Address::Unix(fake.socket.clone()))
-        .pull("registry/image:1", Some("linux/arm64"), None)
+        .pull("registry/image:1", Some("linux/arm64"), None, None)
         .await
         .unwrap_err();
 
@@ -212,7 +220,10 @@ async fn passes_on_the_progress_of_a_pull() {
     let engine = Engine::new(Address::Unix(fake.socket.clone()));
     let (said, mut progress) = mpsc::channel(16);
 
-    engine.pull("image:1", None, Some(&said)).await.unwrap();
+    engine
+        .pull("image:1", None, None, Some(&said))
+        .await
+        .unwrap();
 
     drop(said);
     let mut lines = Vec::new();
@@ -370,7 +381,7 @@ async fn follows_a_container_and_ends_it() {
     let Some(engine) = engine() else {
         return;
     };
-    engine.pull(IMAGE, None, None).await.unwrap();
+    engine.pull(IMAGE, None, None, None).await.unwrap();
     let name = format!("forgejo-runner-test-followed-{}", process::id());
     engine.remove(&name).await.unwrap();
     let script = ["/bin/sh", "-c", "echo started; sleep 600"].map(str::to_owned);
@@ -410,4 +421,22 @@ async fn speaks_to_an_engine_over_tcp() {
         gone.ping().await,
         Err(EngineError::Connect { .. })
     ));
+}
+
+#[tokio::test]
+async fn sends_the_credentials_of_a_pull_as_a_header() {
+    let mut fake = fake_engine("login", "200 OK", "{}\n");
+    let credentials = Credentials {
+        username: "a-user".to_owned(),
+        password: "not-a-real-password".to_owned(),
+    };
+
+    Engine::new(Address::Unix(fake.socket.clone()))
+        .pull("registry/image:1", None, Some(&credentials), None)
+        .await
+        .unwrap();
+
+    let request = fake.requests.recv().await.unwrap().to_lowercase();
+    assert!(request.contains("\r\nx-registry-auth: ey"), "{request}");
+    assert!(!request.contains("not-a-real-password"), "{request}");
 }

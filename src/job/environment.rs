@@ -27,10 +27,25 @@ use tracing::warn;
 
 use crate::{
     commands,
-    engine::{Command, Engine, EngineError, Exec, Image, NetworkOf, Share, Spec},
+    engine::{Command, Credentials, Engine, EngineError, Exec, Image, NetworkOf, Share, Spec},
     process::{Process, Program},
     workflow::Env,
 };
+
+use super::extras::Granted;
+
+/// The container that a job is to run in.
+#[derive(Clone, Copy)]
+pub(super) struct Boxed<'a> {
+    pub(super) name: &'a str,
+    pub(super) root: &'a Path,
+    pub(super) image: &'a str,
+    pub(super) platform: Option<&'a str>,
+    pub(super) network: Option<&'a str>,
+    pub(super) env: &'a Env,
+    /// What else the workflow asks for.
+    pub(super) granted: &'a Granted,
+}
 
 /// How often it is asked whether a command in a container has ended.
 const POLL: Duration = Duration::from_millis(100);
@@ -155,12 +170,13 @@ impl Container {
         engine: &Engine,
         image: &str,
         platform: Option<&str>,
+        credentials: Option<&Credentials>,
         said: Option<&mpsc::Sender<String>>,
     ) -> Result<Image, EngineError> {
         if let Some(known) = engine.image(image).await? {
             return Ok(known);
         }
-        engine.pull(image, platform, said).await?;
+        engine.pull(image, platform, credentials, said).await?;
         Ok(engine.image(image).await?.unwrap_or_default())
     }
 
@@ -168,14 +184,17 @@ impl Container {
     /// it, which the containers of actions share.
     pub(super) async fn start(
         engine: Engine,
-        name: &str,
-        root: &Path,
-        image: &str,
-        platform: Option<&str>,
-        network: Option<&str>,
-        env: &BTreeMap<String, String>,
+        Boxed {
+            name,
+            root,
+            image,
+            platform,
+            network,
+            env,
+            granted,
+        }: Boxed<'_>,
     ) -> Result<Self, EngineError> {
-        let known = Self::image(&engine, image, platform, None).await?;
+        let known = Self::image(&engine, image, platform, None, None).await?;
         let own = env.get("PATH").map(String::as_str);
         let image_path = known.env.iter().find_map(|line| line.strip_prefix("PATH="));
         let path = own.or(image_path).unwrap_or(DEFAULT_PATH).to_owned();
@@ -194,7 +213,8 @@ impl Container {
             share: Share::Volume(&root),
             network: network.map(|name| NetworkOf { name, alias: None }),
             ports: &[],
-            health: None,
+            health: granted.health.as_ref(),
+            extras: Some(&granted.extras),
         };
         let id = engine.create(name, &spec, platform).await?;
         engine.start(&id).await?;

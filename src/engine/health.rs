@@ -19,6 +19,8 @@ pub struct Health {
     pub timeout: Option<Duration>,
     pub retries: Option<u32>,
     pub start_period: Option<Duration>,
+    /// Takes away the check of the image.
+    pub disabled: bool,
 }
 
 fn nanoseconds(duration: Duration) -> u64 {
@@ -28,6 +30,9 @@ fn nanoseconds(duration: Duration) -> u64 {
 impl Health {
     /// As the engine reads it.
     pub(super) fn body(&self) -> Value {
+        if self.disabled {
+            return json!({ "Test": ["NONE"] });
+        }
         let mut body = Map::new();
         if let Some(command) = &self.command {
             body.insert("Test".to_owned(), json!(["CMD-SHELL", command]));
@@ -114,7 +119,13 @@ mod tests {
             timeout: second,
             retries: Some(2),
             start_period: second,
+            disabled: false,
         };
+        let disabled = Health {
+            disabled: true,
+            ..health.clone()
+        };
+        assert_eq!(disabled.body(), json!({ "Test": ["NONE"] }));
         assert_eq!(
             health.body(),
             json!({

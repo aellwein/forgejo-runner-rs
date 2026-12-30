@@ -7,6 +7,8 @@ runner: its configuration, and what it does with a workflow. The library in the 
 
 ### Added
 
+- `volumes`, `options` and `credentials` of job containers and services, and `ports` of job containers,
+  which are ignored. What may be mounted is set with `FORGEJO_RUNNER_VALID_VOLUMES`.
 - The shells `pwsh`, `powershell`, `python` and `node`, and commands of your own with `{0}` for the script.
 - `FORGEJO_RUNNER_ENV_<NAME>` gives every job the variable `<NAME>`.
 - The `case` function in expressions. It keeps the type of the value it chooses, as GitHub does; Forgejo Runner

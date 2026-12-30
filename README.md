@@ -91,6 +91,7 @@ and the commit.
 | `FORGEJO_RUNNER_CACHE_DIR`        | Directory of the cache, `cache` in the work directory by default              |
 | `FORGEJO_RUNNER_CACHE_SIZE`       | Most MiB that the cache takes, 10240 by default, 0 switches it off            |
 | `FORGEJO_RUNNER_CACHE_HOST`       | Name or address under which jobs reach the runner, if it has to be said       |
+| `FORGEJO_RUNNER_VALID_VOLUMES`    | What [containers may mount](#volumes-options-and-credentials), none by default |
 | `FORGEJO_RUNNER_ENV_<NAME>`       | Gives every job the variable `<NAME>`, see [below](#variables-for-all-jobs)   |
 | `DOCKER_CERT_PATH`                | Directory with `ca.pem`, `cert.pem` and `key.pem` for an engine on TCP        |
 | `RUST_LOG`                        | Log filter, `info` by default                                                 |
@@ -178,8 +179,7 @@ own. This needs a [container engine](#container-engine).
 - A job on the host reaches the ports that a service publishes, at `127.0.0.1` if the engine is on the same
   machine or pod. `job.services.<name>.ports['5432']` says which port it got.
 - A service may set `image`, `env`, `ports`, `cmd` and `options`. An empty `image` stands for no service.
-- `options` may only set the health check: `--health-cmd`, `--health-interval`, `--health-timeout`,
-  `--health-retries` and `--health-start-period`. `volumes` and `credentials` are not supported.
+- `volumes`, `options` and `credentials` work as for [job containers](#volumes-options-and-credentials).
 - The job starts once every service with a health check, of its own or of its image, passes it. The runner
   runs the check itself, as Podman without systemd does not. A service without one is not waited for.
 
@@ -260,13 +260,42 @@ A `docker` label runs each job in a container of its own, which is removed after
 [container engine](#container-engine).
 
 - The image is pulled if the engine does not have it, which counts against the time limit of the job.
-  Private registries need the image to be there already, as the runner cannot log in to them yet.
 - The image needs `/bin/sh`. Steps use `bash` if it has it.
 - Stopping a step, on cancellation or timeout, restarts the container: background processes of earlier
   steps end too, and files stay.
 - The engine socket is not mounted into the job, so scripts cannot build or run containers.
-- A job can name its own `container`, of which `image` and `env` are supported. One with `options`,
-  `volumes`, `ports` or `credentials` is refused.
+- A job can name its own `container`, of which `image`, `env`, `volumes`, `options` and `credentials`
+  are supported. Its `ports` are ignored.
+
+### Volumes, options and credentials
+
+The `container` of a job and its `services` may ask for more, as with Forgejo Runner. What is not allowed
+is ignored, the job runs without it, and its log says so.
+
+- `volumes`: a new volume, such as `/data`, goes with its container and is always allowed. A named volume
+  (`cache:/cache`) or a directory of the engine's machine (`/srv/cache:/cache:ro`) needs a pattern in
+  `FORGEJO_RUNNER_VALID_VOLUMES`, such as `cache,/srv/cache/*`. Patterns are separated by commas, `*`
+  stands for any characters, also `/`, and `**` alone allows everything. None are allowed by default. A
+  source with `..` is never allowed.
+- `options`: `--volume` (under the same rule), `--tmpfs`, `--cpus`, `--memory`, `--hostname`, `--user`,
+  `--group-add`, `--no-healthcheck` and the health check (`--health-cmd`, `--health-interval`,
+  `--health-timeout`, `--health-retries`, `--health-start-period`). All others are ignored, such as
+  `--privileged`, `--network`, `--cap-add` or `--device`.
+- `credentials`: the `username` and `password` of the registry, such as `${{ secrets.REGISTRY_PASSWORD }}`.
+
+Who can change a workflow can use all of this. Know what you allow:
+
+- **Allowed directories give access to the engine's machine.** `**`, `/`, or the engine socket (also
+  through a directory that holds it, such as `/var/run`) let a workflow take over that machine, and with
+  it the runner. Symbolic links inside an allowed directory lead where they point.
+- **Named volumes outlive jobs.** Any job that may mount one can read and change what others left there,
+  such as a cache that a later release build trusts. This also holds across repositories that the runner
+  serves.
+- **Resources are not limited.** `--cpus` and `--memory` only lower what a container may use, if the
+  workflow asks for it. `--tmpfs` takes memory of the machine.
+- **`--user` and `--group-add`** choose who the processes run as. `0` is `root`, which, with an allowed
+  directory, owns its files.
+- **A pulled private image stays in the engine**, so that later jobs can use it without credentials.
 
 ## Host jobs are not isolated
 
@@ -291,7 +320,7 @@ environment of the runner process. Run only workflows you trust, in a container 
 - [x] Service containers
 - [x] Step summaries
 - [x] `hashFiles`
-- [x] `container` of a job, with `image` and `env`
+- [x] `container` of a job
 - [x] `enable-openid-connect`
 - [x] Reusable workflows that Forgejo expands, which needs a calling job without `runs-on`
 
@@ -300,14 +329,14 @@ Workflow syntax:
 - [x] Shells other than `bash` and `sh`
 - [x] Expressions in `continue-on-error`, `timeout-minutes` and as a whole `env`
 - [x] The `case` function
-- [ ] `volumes`, `credentials`, `ports` and `options` of containers
+- [x] `volumes`, `credentials`, `ports` and `options` of containers
 
 Runner:
 
 - [x] Several jobs at once
 - [x] Variables for all jobs
 - [x] A time limit for running jobs at shutdown
-- [ ] Settings for containers: network, privileged, options, allowed volumes, forced pulls
+- [ ] Settings for containers: network, privileged, options, forced pulls
 - [ ] Ephemeral runners and running a single job
 - [ ] Several Forgejo connections
 - [ ] An external cache server

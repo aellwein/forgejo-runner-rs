@@ -40,6 +40,61 @@ pub struct NetworkOf<'a> {
     pub alias: Option<&'a str>,
 }
 
+/// What a container gets on top, as a workflow asks for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extras {
+    /// As for `docker create --volume`.
+    pub volumes: Vec<String>,
+    /// Paths that are kept in memory, with how.
+    pub tmpfs: BTreeMap<String, String>,
+    /// In billionths of a CPU.
+    pub nano_cpus: Option<u64>,
+    /// In bytes.
+    pub memory: Option<u64>,
+    pub hostname: Option<String>,
+    pub user: Option<String>,
+    /// Groups that the user is in as well.
+    pub groups: Vec<String>,
+}
+
+impl Extras {
+    /// Adds them to `body`, a container as the engine reads it.
+    fn add_to(&self, body: &mut Value) {
+        let host = &mut body["HostConfig"];
+        // A volume without a source is new.
+        let (binds, new): (Vec<_>, Vec<_>) =
+            self.volumes.iter().partition(|volume| volume.contains(':'));
+        if !binds.is_empty() {
+            host["Binds"] = json!(binds);
+        }
+        for target in new {
+            let mount = json!({ "Type": "volume", "Target": target });
+            match host["Mounts"].as_array_mut() {
+                Some(mounts) => mounts.push(mount),
+                None => host["Mounts"] = json!([mount]),
+            }
+        }
+        if !self.tmpfs.is_empty() {
+            host["Tmpfs"] = json!(self.tmpfs);
+        }
+        if let Some(cpus) = self.nano_cpus {
+            host["NanoCpus"] = cpus.into();
+        }
+        if let Some(memory) = self.memory {
+            host["Memory"] = memory.into();
+        }
+        if !self.groups.is_empty() {
+            host["GroupAdd"] = json!(self.groups);
+        }
+        if let Some(hostname) = &self.hostname {
+            body["Hostname"] = json!(hostname);
+        }
+        if let Some(user) = &self.user {
+            body["User"] = json!(user);
+        }
+    }
+}
+
 /// A container to create. It holds secrets, so it has no `Debug`.
 pub struct Spec<'a> {
     pub image: &'a str,
@@ -53,6 +108,7 @@ pub struct Spec<'a> {
     pub network: Option<NetworkOf<'a>>,
     pub ports: &'a [Port],
     pub health: Option<&'a Health>,
+    pub extras: Option<&'a Extras>,
 }
 
 impl Spec<'_> {
@@ -114,6 +170,59 @@ impl Spec<'_> {
             body["NetworkingConfig"] =
                 json!({ "EndpointsConfig": { name: { "Aliases": [alias] } } });
         }
+        if let Some(extras) = self.extras {
+            extras.add_to(&mut body);
+        }
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_what_a_workflow_asks_for() {
+        let env = BTreeMap::new();
+        let extras = Extras {
+            volumes: ["data:/data", "/new", "/other"].map(str::to_owned).into(),
+            tmpfs: BTreeMap::from([("/t".to_owned(), "size=1m".to_owned())]),
+            nano_cpus: Some(1),
+            memory: Some(2),
+            hostname: Some("box".to_owned()),
+            user: Some("1000".to_owned()),
+            groups: vec!["docker".to_owned()],
+        };
+        let spec = Spec {
+            image: "a",
+            entrypoint: None,
+            arguments: &[],
+            env: &env,
+            directory: None,
+            share: Share::Nothing,
+            network: None,
+            ports: &[],
+            health: None,
+            extras: Some(&extras),
+        };
+
+        let body = spec.body();
+
+        assert_eq!(
+            body["HostConfig"],
+            json!({
+                "Binds": ["data:/data"],
+                "Mounts": [
+                    { "Type": "volume", "Target": "/new" },
+                    { "Type": "volume", "Target": "/other" },
+                ],
+                "Tmpfs": { "/t": "size=1m" },
+                "NanoCpus": 1,
+                "Memory": 2,
+                "GroupAdd": ["docker"],
+            })
+        );
+        assert_eq!(body["Hostname"], "box");
+        assert_eq!(body["User"], "1000");
     }
 }

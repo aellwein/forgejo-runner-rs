@@ -32,7 +32,7 @@ static WARM_UP: OnceCell<()> = OnceCell::const_new();
 async fn warm_up(socket: &str) {
     let engine = Engine::new(socket.parse::<Address>().unwrap());
     if engine.image(IMAGE).await.unwrap().is_none() {
-        engine.pull(IMAGE, None, None).await.unwrap();
+        engine.pull(IMAGE, None, None, None).await.unwrap();
     }
     let name = format!("warm-up-{}", process::id());
     let spec = Spec {
@@ -45,6 +45,7 @@ async fn warm_up(socket: &str) {
         network: None,
         ports: &[],
         health: None,
+        extras: None,
     };
     engine.create(&name, &spec, None).await.unwrap();
     engine.remove(&name).await.unwrap();
@@ -234,4 +235,58 @@ async fn reaches_the_cache_from_a_container() {
         "{:?}",
         report.lines
     );
+}
+
+#[tokio::test]
+async fn gives_containers_what_the_workflow_asks_for() {
+    // A name of its own would leave one more volume behind with every run.
+    let volume = "runner-test-kept";
+    let job = format!(
+        r#"    runs-on: boxed
+    container:
+      image: {IMAGE}
+      volumes: ['{volume}:/kept', /new, '/etc:/host-etc']
+      options: --tmpfs /memory --hostname box --memory 256m --cpus 1 --user 1000 --privileged
+      ports: [80]
+    services:
+      one:
+        image: {IMAGE}
+        cmd: [sleep, '60']
+        volumes: ['{volume}:/kept']
+        options: --health-cmd 'grep -q from-the-job /kept/file' --health-interval 1s --health-retries 30
+    steps:
+      - run: |
+          hostname; id -u
+          grep -c ' /memory tmpfs ' /proc/mounts
+          test -d /new && test ! -e /host-etc && echo mounted-as-allowed
+"#
+    );
+    // The service is ready once it sees the file, which the job before writes to the volume.
+    let fill = format!(
+        r#"    runs-on: boxed
+    container:
+      image: {IMAGE}
+      volumes: ['{volume}:/kept']
+    steps:
+      - run: echo from-the-job > /kept/file
+"#
+    );
+    let limit = Duration::from_secs(60);
+    let Some(filled) = run(9050, &fill, limit, TaskResult::Unspecified).await else {
+        return;
+    };
+    assert_eq!(filled.steps(), [TaskResult::Success], "{:?}", filled.lines);
+
+    let report = run(9051, &job, limit, TaskResult::Unspecified)
+        .await
+        .unwrap();
+
+    assert_eq!(report.steps(), [TaskResult::Success], "{:?}", report.lines);
+    assert_eq!(report.log_of(0), ["box", "1000", "1", "mounted-as-allowed"]);
+    for note in [
+        "The option --privileged is not supported, and is ignored.",
+        "The volume \"/etc:/host-etc\" is not allowed, and is ignored.",
+    ] {
+        assert!(report.lines.iter().any(|line| line == note), "{note}");
+    }
 }
