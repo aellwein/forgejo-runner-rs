@@ -118,7 +118,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        run: rustup toolchain install
+        uses: ./.github/actions/install-rust
 
       - name: Format
         run: cargo fmt --check
@@ -161,7 +161,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        run: rustup toolchain install
+        uses: ./.github/actions/install-rust
 
       - name: Package the crate
         run: |
@@ -254,9 +254,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        run: |
-          rustup toolchain install
-          rustup target add "$TARGET"
+        uses: ./.github/actions/install-rust
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Install the cross toolchain
         # Takes under a minute. One that hangs should not hold the job for hours.
@@ -369,7 +369,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        run: rustup toolchain install
+        uses: ./.github/actions/install-rust
 
       # A version cannot be published twice, so running the workflow again must not try.
       - name: Publish the crate

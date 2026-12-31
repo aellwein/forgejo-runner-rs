@@ -1,0 +1,22 @@
+name: Install Rust
+description: Installs the toolchain that rust-toolchain.toml names, which stays the only place with the version.
+
+inputs:
+  targets:
+    description: Comma separated targets to install on top
+    default: ""
+  components:
+    description: Comma separated components to install on top of clippy and rustfmt
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - id: toolchain
+      shell: bash
+      run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      with:
+        toolchain: ${{ steps.toolchain.outputs.channel }}
+        targets: ${{ inputs.targets }}
+        components: clippy, rustfmt, ${{ inputs.components }}
