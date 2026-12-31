@@ -228,12 +228,14 @@ jobs:
             runner: ubuntu-26.04
             target: powerpc64le-unknown-linux-musl
             cross: true
+          # These two use glibc, from the older Ubuntu, whose glibc is not newer than the one of the image.
+          # On riscv64 the musl that Rust ships does not align the stack of a new thread to 16 bytes,
+          # which can crash AWS-LC. Rust ships no musl library for s390x.
           - arch: riscv64
-            runner: ubuntu-26.04
-            target: riscv64gc-unknown-linux-musl
+            runner: ubuntu-24.04
+            target: riscv64gc-unknown-linux-gnu
+            libc: glibc
             cross: true
-          # Rust ships no standard library for musl on s390x, so this one uses glibc. The older Ubuntu has
-          # a glibc that is not newer than the one of the image.
           - arch: s390x
             runner: ubuntu-24.04
             target: s390x-unknown-linux-gnu
@@ -245,8 +247,6 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       TARGET: ${{ matrix.target }}
-      # The cross toolchain links riscv64 dynamically unless told otherwise.
-      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

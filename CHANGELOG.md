@@ -16,6 +16,12 @@ runner: its configuration, and what it does with a workflow. The library in the 
 - Expressions in `timeout-minutes`, and for the `env` of a job or step as a whole.
 - Expressions in `continue-on-error` of the steps of composite actions. Forgejo refuses them in a workflow.
 
+### Fixed
+
+- The `riscv64` binary uses glibc instead of musl, and its image holds the C library. The musl that Rust ships
+  does not align the stack of a new thread to 16 bytes on `riscv64`, which can crash the cryptography of TLS,
+  depending on how the binary happens to be laid out.
+
 ## 1.2.0 - 2026-12-30
 
 ### Added

@@ -3,7 +3,7 @@
 #
 # Distroless static has CA certificates and a non-root user, but no shell and no `node`, so this image
 # runs jobs in containers only. To run host jobs, copy the binary into an image that has both.
-# A binary that needs glibc, as on s390x, takes `--build-arg LIBC=glibc`.
+# A binary that needs glibc, as on riscv64 and s390x, takes `--build-arg LIBC=glibc`.
 # Pinned by digest so updates are proposed by Renovate.
 ARG LIBC=musl
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS musl
