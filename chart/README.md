@@ -69,8 +69,10 @@ extraEnv:
 | `work.sizeLimit`                         | `10Gi`           | Work directory of the jobs                             |
 | `cache.sizeMiB`                          | `4096`           | Size of the cache of `actions/cache`, 0 for none       |
 | `cache.persistence.*`                    | off              | Keeps the cache on a volume                            |
-| `extraEnv`, `extraVolumes`,              | none             | For what the chart does not set, see the README of the |
-| `extraVolumeMounts`                      |                  | project                                                |
+| `extraEnv`, `extraVolumes`,              | none             | For what the chart does not set, see [configuration]   |
+| `extraVolumeMounts`                      |                  | of the runner                                          |
+
+[configuration]: https://github.com/aellwein/forgejo-runner-rs/blob/main/docs/configuration.md
 
 All values, with `nodeSelector`, `tolerations`, `affinity` and the rest, are in [values.yaml](values.yaml).
 

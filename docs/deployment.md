@@ -2,7 +2,7 @@
 
 The runner needs the URL of your Forgejo instance, the UUID and token of a runner that you have created
 there, and labels. For jobs in containers it needs Docker or Podman, which it does not bring. All settings
-are in the [README](../README.md#configuration).
+are in [Configuration](configuration.md).
 
 Whoever can reach the socket of the engine usually has root on its machine. Do not give the runner an
 engine that runs things you do not want a job to touch.
@@ -14,7 +14,20 @@ engine that runs things you do not want a job to touch.
 | `docker:docker://node:26-trixie` | in a container of their own                               | a container engine    |
 | `self-hosted:host`               | next to the runner, with its user and what is installed  | `bash`, `node`, tools |
 
-[Host jobs are not isolated](../README.md#host-jobs-are-not-isolated).
+[Host jobs are not isolated](containers.md#host-jobs-are-not-isolated).
+
+## Container image
+
+Each release publishes `ghcr.io/aellwein/forgejo-runner-rs` for amd64, arm64, arm/v7, ppc64le, riscv64 and
+s390x. It holds the binary and CA certificates, without a shell or `node`: it runs jobs in containers, given the engine socket, as
+user 65532. For `host` labels, copy the binary into an image of your own:
+
+```dockerfile
+COPY --from=ghcr.io/aellwein/forgejo-runner-rs:<version>@sha256:<digest> /bin/forgejo-runner /bin/
+```
+
+The runner needs no init in front of it. As the first process of a container it runs itself once more
+as a child, waits for the processes that host jobs leave behind, and passes signals on.
 
 ## With Docker
 
@@ -161,7 +174,7 @@ spec:
 ```
 
 Pin the images by digest. For host jobs, build an image of your own with the runner and the tools of your
-jobs, see [Container image](../README.md#container-image).
+jobs, see [Container image](#container-image).
 
 ## Keep the disk from filling up
 
