@@ -259,6 +259,8 @@ jobs:
           rustup target add "$TARGET"
 
       - name: Install the cross toolchain
+        # Takes under a minute. One that hangs should not hold the job for hours.
+        timeout-minutes: 5
         if: ${{ matrix.cross }}
         uses: taiki-e/setup-cross-toolchain-action@be8cad6b026df20e8391bf21ae06f34a569cf34a # v1.46.1
         with:
