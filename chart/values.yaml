@@ -36,7 +36,7 @@ image:
 
 imagePullSecrets: []
 
-# More environment variables of the runner, see the README of the project.
+# More environment variables of the runner, see docs/configuration.md of the project.
 extraEnv: []
 extraVolumes: []
 extraVolumeMounts: []
