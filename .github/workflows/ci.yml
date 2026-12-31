@@ -162,11 +162,13 @@ jobs:
             runner: ubuntu-26.04
             platform: linux/ppc64le
             target: powerpc64le-unknown-linux-musl
+          # As in the release workflow: glibc for these two, and one that is not newer than the one of
+          # the image.
           - arch: riscv64
-            runner: ubuntu-26.04
+            runner: ubuntu-24.04
             platform: linux/riscv64
-            target: riscv64gc-unknown-linux-musl
-          # As in the release workflow: glibc, and one that is not newer than the one of the image.
+            target: riscv64gc-unknown-linux-gnu
+            libc: glibc
           - arch: s390x
             runner: ubuntu-24.04
             platform: linux/s390x
@@ -176,8 +178,6 @@ jobs:
       TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.platform }}
       LIBC: ${{ matrix.libc || 'musl' }}
-      # The cross toolchain links riscv64 dynamically unless told otherwise.
-      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

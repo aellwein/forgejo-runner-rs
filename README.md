@@ -17,8 +17,8 @@ the [roadmap](docs/roadmap.md). A job that needs them fails and says why.
 
 ## Scope
 
-- Linux on amd64, arm64, arm/v7, ppc64le, riscv64 and s390x, as a small binary. It is static, except on s390x,
-  where it needs glibc.
+- Linux on amd64, arm64, arm/v7, ppc64le, riscv64 and s390x, as a small binary. It is static, except on riscv64 and
+  s390x, where it needs glibc.
 - TLS uses [`rustls-graviola`](https://docs.rs/rustls-graviola) on `amd64` and `arm64`, so that no C crypto
   library is built there. Graviola needs AES and SHA-2 instructions on `arm64` (a Raspberry Pi 4 lacks
   them), and a CPU from about 2014 on `amd64`. Other architectures use
