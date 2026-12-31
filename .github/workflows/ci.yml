@@ -27,9 +27,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # The version and the components come from rust-toolchain.toml.
       - name: Install Rust
-        run: rustup toolchain install
+        uses: ./.github/actions/install-rust
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -67,9 +66,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        run: |
-          rustup toolchain install
-          rustup component add llvm-tools-preview
+        uses: ./.github/actions/install-rust
+        with:
+          components: llvm-tools-preview
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -118,9 +117,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        run: |
-          rustup toolchain install
-          rustup target add "$TARGET"
+        uses: ./.github/actions/install-rust
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -185,9 +184,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        run: |
-          rustup toolchain install
-          rustup target add "$TARGET"
+        uses: ./.github/actions/install-rust
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
