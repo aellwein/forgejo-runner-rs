@@ -61,7 +61,7 @@ extraEnv:
 | `image.*`                                | release digest   | Image of the runner                                    |
 | `resources`                              | none             | Requests and limits of the runner                      |
 | `engine.type`                            | `podman`         | `podman` or `docker`                                   |
-| `engine.podman.image`, `.docker.image`   | pinned by digest | Image of the engine                                    |
+| `engine.podman.image`, `.docker.image`   | by tag only      | Engine image; pin with a `<tag>@sha256:<digest>` tag   |
 | `engine.resources`                       | none             | Requests and limits of the engine, where jobs run      |
 | `engine.storage.sizeLimit`               | `20Gi`           | Space for images, gone with the pod                    |
 | `engine.storage.existingClaim`           | none             | Claim that keeps the images                            |
