@@ -64,7 +64,7 @@ engine:
   podman:
     image:
       repository: quay.io/podman/stable
-      tag: v6.2.1@sha256:614c2fddbebc03081155854585c7ddbea790c745d7b1ebcec0fe291bb1178804
+      tag: v6.2.1@sha256:cdbbfd31cbd30fc82321f4e231d548d83982296155723ce6e4af73f3eebe604b
       pullPolicy: IfNotPresent
   # Containers of jobs need this. Treat the pod as root on its node.
   securityContext:
