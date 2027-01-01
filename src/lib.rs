@@ -1,5 +1,5 @@
 // forgejo-runner-rs, a Forgejo Actions runner written in Rust
-// Copyright (c) 2026, Alexander Ellwein
+// Copyright (c) 2026-2027, Alexander Ellwein
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A Forgejo Actions runner, an independent rewrite of Forgejo Runner in Rust.

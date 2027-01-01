@@ -1,5 +1,5 @@
 // forgejo-runner-rs, a Forgejo Actions runner written in Rust
-// Copyright (c) 2026, Alexander Ellwein
+// Copyright (c) 2026-2027, Alexander Ellwein
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Runs the steps of a job in order, with what their actions run before and after them, and
