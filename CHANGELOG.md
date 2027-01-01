@@ -3,6 +3,15 @@
 This file lists what changes between releases. The versions follow [SemVer](https://semver.org/) for the
 runner: its configuration, and what it does with a workflow. The library in the crate is not covered.
 
+## 1.3.1 - 2027-01-01
+
+### Fixed
+
+- The chart of 1.3.0 names a Podman image that quay.io no longer has, so a pod with `engine.type: podman` cannot
+  start where the image is not there already. The chart now names the images of both engines, Podman and
+  Docker, by their tags only, without a digest. To pin a build, set `engine.<engine>.image.tag` to
+  `<tag>@sha256:<digest>`.
+
 ## 1.3.0 - 2026-12-31
 
 ### Added
