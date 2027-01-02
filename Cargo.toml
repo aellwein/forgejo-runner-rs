@@ -17,7 +17,7 @@ anyhow = "=1.0.106"
 base64 = "=0.23.1"
 bytes = "=1.12.2"
 glob = "=0.3.4"
-gix = { version = "=0.91.0", default-features = false, features = ["blocking-network-client", "sha1"] }
+gix = { version = "=0.92.0", default-features = false, features = ["blocking-network-client", "sha1"] }
 # Selects the HTTP client of gix, which then uses the TLS of our `reqwest`. It sends the token of a
 # job over `http` only for an instance that is served that way, see `job::actions`.
 gix-transport = { version = "=0.63.0", default-features = false, features = ["http-client-reqwest", "http-client-insecure-credentials"] }
