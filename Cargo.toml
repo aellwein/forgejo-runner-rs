@@ -13,7 +13,7 @@ categories = ["command-line-utilities", "development-tools"]
 exclude = [".github/", "chart/", ".gitignore", ".rustfmt.toml", "Dockerfile", "renovate.json", "rust-toolchain.toml"]
 
 [dependencies]
-anyhow = "=1.0.106"
+anyhow = "=1.0.107"
 base64 = "=0.23.1"
 bytes = "=1.12.2"
 glob = "=0.3.4"
