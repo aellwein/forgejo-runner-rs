@@ -4,7 +4,12 @@
 
 //! Fetches one commit of a repository over HTTP.
 
-use std::{error::Error, num::NonZeroU32, path::Path, sync::atomic::AtomicBool};
+use std::{
+    error::Error,
+    num::NonZeroU32,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use gix::{
     Commit, Repository,
@@ -93,7 +98,7 @@ pub(super) fn fetch(
         }
         prepared
             .with_shallow(Shallow::DepthAtRemote(NonZeroU32::MIN))
-            .receive(Discard, interrupt)
+            .receive(Discard, &|| interrupt.load(Ordering::Relaxed))
             .map_err(fetch_error)?;
     }
     Ok(repository)
